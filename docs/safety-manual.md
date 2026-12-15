@@ -78,9 +78,11 @@ The audit accepts only the following specific diagnostics from Kani 0.68.0:
    `core::panicking::panic_nounwind_fmt::runtime`.
 
 The audit checks the exact version, warning signatures and construct counts.
-When the unsupported-construct warning is present, it additionally runs
-`cargo kani --only-codegen --debug` and checks every reported unsupported
-codegen location and foreign symbol against the two core panic locations.
+Kani can emit or replay the known warnings in both the verification phase and
+the separate `cargo kani --only-codegen --debug` phase; the report records
+where each warning was observed. If either phase reports unsupported
+constructs, diagnostic output must identify their core panic locations, and
+every reported unsupported codegen location and foreign symbol is checked.
 Missing or unexpected diagnostic evidence fails the audit. This separate
 diagnostic compilation does not replace or alter `make verify`'s six proofs.
 The location check is not a complete transitive call-graph proof.

@@ -130,7 +130,7 @@ def run(name, args, *, permit_warnings=False):
 def command_output(*args):
     result = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, check=False)
-    return result.stdout.strip() if result.returncode == 0 else None
+    return result.stdout.rstrip("\r\n") if result.returncode == 0 else None
 
 
 def warning_details(outputs):
@@ -217,6 +217,17 @@ def check_kani_origins(output):
         raise RuntimeError("Kani did not provide both required unsupported-construct origins")
 
 
+def verify_kani_warnings(verification, diagnostics, version):
+    phases = {
+        "verify": kani_caveats(verification, version),
+        "kani-diagnostics": kani_caveats(diagnostics, version),
+    }
+    if any("caller_location" in caveats or "foreign function" in caveats
+           for caveats in phases.values()):
+        check_kani_origins(diagnostics)
+    return phases
+
+
 def main():
     LOGS.mkdir(parents=True, exist_ok=True)
     REPORT.unlink(missing_ok=True)
@@ -232,17 +243,9 @@ def main():
     run("rv32", ["make", "check-rv32"])
     kani = run("kani-version", ["cargo", "kani", "--version"]).strip()
     verification = run("verify", ["make", "verify"], permit_warnings=True)
-    caveats = kani_caveats(verification, kani)
-    if "caller_location" in caveats or "foreign function" in caveats:
-        diagnostics = run("kani-diagnostics", ["cargo", "kani", "--only-codegen", "--debug"],
-                          permit_warnings=True)
-        diagnostic_caveats = kani_caveats(diagnostics, kani)
-        if set(diagnostic_caveats) != set(caveats):
-            raise RuntimeError(
-                f"Kani proof and diagnostic warnings differ: "
-                f"{caveats!r} versus {diagnostic_caveats!r}"
-            )
-        check_kani_origins(diagnostics)
+    diagnostics = run("kani-diagnostics", ["cargo", "kani", "--only-codegen", "--debug"],
+                      permit_warnings=True)
+    phase_caveats = verify_kani_warnings(verification, diagnostics, kani)
     harnesses = re.findall(r"^Checking harness (.+?)\.\.\.$", verification, re.MULTILINE)
     summary = re.search(
         r"Complete - (\d+) successfully verified harnesses, (\d+) failures, (\d+) total\.",
@@ -265,6 +268,8 @@ def main():
     ).isoformat(timespec="seconds")
     revision = command_output("git", "rev-parse", "--verify", "HEAD")
     status = command_output("git", "status", "--short") if revision else None
+    if revision and status is None:
+        raise RuntimeError("could not read Git working-tree status")
     version = run("rust-version", ["rustc", "--version"]).strip()
     qemu = run("qemu-version", ["qemu-system-riscv64", "--version"]).strip()
     if not version or not kani or not qemu:
@@ -274,6 +279,8 @@ def main():
         "caller_location": "Kani reports unsupported `caller_location` in `core/src/panic/location.rs`.",
         "foreign function": "Kani reports unsupported `rust_begin_unwind` in `core/src/panicking.rs`.",
     }
+    caveats = [name for name in descriptions
+               if any(name in observed for observed in phase_caveats.values())]
     report = [
         "# Audit evidence report", "",
         f"- Date (UTC): {timestamp}",
@@ -288,10 +295,15 @@ def main():
         f"- Explicit Rust unsafe blocks: {blocks}, including tests and conditional targets; each has a nearby SAFETY comment.",
         "- Gates: formatting, Clippy RV64/RV32, QEMU RV64 tests, RV32 build and Kani passed.",
         "- Kani uses bounded host models and stubs; it does not prove hardware, assembly or unmodeled behavior.",
+        "", "## Git status", "", "```text",
+        status if status else ("(clean)" if revision else "(unavailable)"), "```",
         "", "## Kani harnesses", "",
         *[f"- `{name}`" for name in sorted(harnesses)],
         "", "## Tool caveats", "",
-        *([f"- {descriptions[name]}" for name in caveats] if caveats else ["- None observed."]),
+        *([f"- {descriptions[name]} Observed in: "
+           + ", ".join(f"`{phase}`" for phase, observed in phase_caveats.items()
+                       if name in observed) + "."
+           for name in caveats] if caveats else ["- None observed."]),
         "- Unsupported constructs fail verification if reachable within the checked model and bounds.",
         "- The diagnostic-only codegen run checks reported source locations; it is not a call-graph proof.",
         "", "## Other warnings", "", "- None observed.",

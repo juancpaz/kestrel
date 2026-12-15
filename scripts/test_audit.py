@@ -129,6 +129,55 @@ unsafe { operation() }
             with self.subTest(output=output), self.assertRaises(RuntimeError):
                 audit.check_kani_origins(output)
 
+    def test_kani_phases_accept_distinct_approved_warnings(self):
+        self.assertEqual(
+            audit.verify_kani_warnings(
+                UNSUPPORTED_WARNING, REGISTER_TOOL_WARNING + ORIGINS, KANI_VERSION
+            ),
+            {"verify": ["caller_location", "foreign function"],
+             "kani-diagnostics": ["register_tool"]},
+        )
+
+    def test_kani_phases_accept_known_warnings_in_both_phases(self):
+        warnings = REGISTER_TOOL_WARNING + UNSUPPORTED_WARNING
+        expected = ["register_tool", "caller_location", "foreign function"]
+        self.assertEqual(
+            audit.verify_kani_warnings(warnings, warnings + ORIGINS, KANI_VERSION),
+            {"verify": expected, "kani-diagnostics": expected},
+        )
+
+    def test_kani_phases_reject_unknown_warnings_versions_and_origins(self):
+        for verification, diagnostics, version in (
+            (UNSUPPORTED_WARNING + "warning: unexpected\n", REGISTER_TOOL_WARNING + ORIGINS,
+             KANI_VERSION),
+            (UNSUPPORTED_WARNING, REGISTER_TOOL_WARNING + ORIGINS + "warning: unexpected\n",
+             KANI_VERSION),
+            (UNSUPPORTED_WARNING, REGISTER_TOOL_WARNING + ORIGINS, "Kani 0.68.1"),
+            (UNSUPPORTED_WARNING, REGISTER_TOOL_WARNING + ORIGINS.replace(
+                "/rust/lib/rustlib/src/rust/library/core/src/panic/location.rs",
+                "/workspace/kestrel/src/scheduler.rs"), KANI_VERSION),
+            ("", UNSUPPORTED_WARNING + ORIGINS.replace(
+                "core::panicking::panic_nounwind_fmt::runtime",
+                "kestrel::panicking::runtime"), KANI_VERSION),
+        ):
+            with self.subTest(verification=verification, diagnostics=diagnostics, version=version):
+                with self.assertRaises(RuntimeError):
+                    audit.verify_kani_warnings(verification, diagnostics, version)
+
+    def test_kani_phases_allow_absent_warnings(self):
+        self.assertEqual(audit.verify_kani_warnings("", "", KANI_VERSION),
+                         {"verify": [], "kani-diagnostics": []})
+        self.assertEqual(
+            audit.verify_kani_warnings("", REGISTER_TOOL_WARNING, KANI_VERSION),
+            {"verify": [], "kani-diagnostics": ["register_tool"]},
+        )
+
+    def test_command_output_preserves_git_status_prefix(self):
+        result = unittest.mock.Mock(returncode=0, stdout=" M scripts/audit.py\n")
+        with patch.object(audit.subprocess, "run", return_value=result):
+            self.assertEqual(audit.command_output("git", "status", "--short"),
+                             " M scripts/audit.py")
+
 
 if __name__ == "__main__":
     unittest.main()
