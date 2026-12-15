@@ -1,0 +1,93 @@
+# Kestrel safety manual
+
+This manual records the trusted computing base (TCB) and the assumptions needed
+to assess it. It is not a DO-178C, Common Criteria, or MILS certification and
+does not establish freedom from undefined behavior. See
+[requirements and evidence](../specs/traceability.md) for the actual scope of
+tests and bounded proofs.
+
+## Trust and threat model
+
+The kernel and its linked machine-mode assembly, linker script, compiler,
+boot environment and QEMU `virt` hardware model are trusted. User tasks may
+issue arbitrary syscalls and access arbitrary addresses, but cannot modify the
+kernel, PMP configuration, timer, PLIC or other tasks' private memory when the
+documented hardware and boot assumptions hold. The design is single-hart:
+secondary harts must remain parked. PMP entries are unlocked and do not protect
+the kernel from malicious or faulty M-mode code. There is no secure boot,
+loader, cryptographic isolation, side-channel defense or proof against all
+hardware faults.
+
+* **Spatial separation and W^X:** `pmp::init` and `pmp::activate` install
+  shared RX code, private RW task memory, an optional RW MMIO grant and a
+  catch-all deny. The linker and PMP hardware must implement the stated layout
+  and encodings. Tests exercise representative violations; Kani reasons about
+  selected range and permission arithmetic, not hardware enforcement.
+* **IRQ ownership:** `scheduler::run` rejects duplicate or unrepresentable
+  IRQ owners. The scheduler records a claim until the owner acknowledges it or
+  exits. The PLIC and device must conform to the platform contract.
+* **Temporal interference:** timer-driven preemption and optional task budgets
+  throttle a continuously running budget-limited task. The quantum-based
+  accounting is not a precise CPU-time measurement or a hardware watchdog.
+  M-mode hangs, disabled interrupts, an indefinitely slow interrupt handler,
+  shared hardware contention and timing side channels are outside this bound.
+* **Global blockage:** the scheduler reports `Deadlocked` when no task is ready
+  and no IRQ or future deadline can wake one. This is a state-based check, not
+  a general deadlock detector; waits on absent external events may remain
+  blocked indefinitely.
+
+## Rust unsafe inventory
+
+Each explicit unsafe block has a local `SAFETY` rationale. The audit report
+counts source blocks, including mutually exclusive RV32/RV64 and test-only
+blocks; it is not a count of the blocks executed in a given binary. The
+following inventory identifies their owning functions and the reason each
+operation belongs in the TCB:
+
+| Location | Operations and necessary assumptions |
+|---|---|
+| `main::run_demo`, `tests::boot_hart_id_is_zero` | Read machine CSRs or execute WFI after boot on hart 0. |
+| `tests::set_uart_loopback` | Byte-wide volatile access to QEMU's UART MCR from M-mode outside task execution. |
+| `platform::qemu_virt::{read_counter, shutdown}` and `QemuVirt` HAL methods | Volatile accesses use the QEMU `virt` register map, correct widths and alignment; CSRs and WFI run in M-mode. RV32 counter and comparator operations require the documented split-register protocol. |
+| `pmp::{write_config, read_config, sync_pmp, init, activate, assert_configured}` | M-mode PMP CSR and fence operations depend on valid linker bounds, checked encodings, the QEMU CPU's PMP implementation and ordered context switching. |
+| `task::Task::new` | Zeroes the validated linker-reserved private task slot before U-mode execution. |
+| `scheduler::{Scheduler::switch, InterruptGuard::new, InterruptGuard::drop, with_state, run}` | WFI and CSRs require M-mode. The `UnsafeCell` requires hart-0-only execution, disabled interrupts and non-reentrant mutable access; entering U-mode requires the validated context and active PMP/traps. `SharedScheduler`'s unsafe `Sync` implementation depends on the same invariant. |
+| `timer::{init, start_scheduler_timer, restore_timer, arm_test_interrupt, disarm_test_interrupt, handle_interrupt}` | M-mode timer CSR operations and test-only byte-wide UART accesses rely on configured traps and QEMU `virt` MMIO. |
+| `trap::{init, assert_ready, finish_user_task, trap_handler}` | M-mode CSR operations depend on the trusted trap-frame layout, vector, return assembly, valid saved context and four-byte `ecall`. |
+| `user::{run, run_context, enter_user_mode}` | Zeroing and context entry require validated linker regions and entry addresses, configured PMP and trap state, and the trusted kernel return frame. |
+
+`user::run_context` and `user::enter_user_mode` are unsafe functions with
+caller obligations; the Kani-only substitute for `run_context` does not execute
+hardware. `unsafe extern` declarations denote external assembly entry points;
+their safety is established by the actual call sites, not by their types alone.
+`global_asm!` in `boot`, `arch`, `trap`, `user`, `user_ipc_tests`, and
+`user_uart` is also trusted even though it does not appear as a Rust `unsafe`
+block. Assembly correctness, stack alignment, privilege transitions, hardware
+memory ordering and the absence of re-entrant scheduler accesses require
+independent review and target-specific evidence.
+
+## Tool caveats: Kani 0.68.0
+
+The audit accepts only the following specific diagnostics from Kani 0.68.0:
+
+1. The driver injects `feature(register_tool)` and forces its unstable-feature
+   warning with `--force-warn unstable_features`.
+2. Its code generator reports unsupported `caller_location` at
+   `core/src/panic/location.rs`.
+3. It reports the unsupported `rust_begin_unwind` foreign function at
+   `core::panicking::panic_nounwind_fmt::runtime`.
+
+The audit checks the exact version, warning signatures and construct counts.
+When the unsupported-construct warning is present, it additionally runs
+`cargo kani --only-codegen --debug` and checks every reported unsupported
+codegen location and foreign symbol against the two core panic locations.
+Missing or unexpected diagnostic evidence fails the audit. This separate
+diagnostic compilation does not replace or alter `make verify`'s six proofs.
+The location check is not a complete transitive call-graph proof.
+
+Kani fails verification if an unsupported construct is reachable within a
+harness's modeled bounds and assumptions. Successful harnesses therefore do
+not establish unrestricted hardware or assembly correctness. All other
+warnings, including warnings from Rust and Clippy, fail the audit. Full
+verification and diagnostic output is retained with the report; the accepted
+deviations are listed explicitly rather than hidden.

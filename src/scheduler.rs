@@ -1,0 +1,923 @@
+#[cfg(not(kani))]
+use core::arch::asm;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::task::{Task, TaskResult, TaskSpec, TaskState, Wait, MAX_TASKS};
+use crate::trap::TrapFrame;
+
+#[cfg(test)]
+const TRACE_CAPACITY: usize = 1024;
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TraceEvent {
+    pub from: u8,
+    pub to: u8,
+    pub reason: SwitchReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SwitchReason {
+    Timer,
+    Yield,
+    Exit,
+    Block,
+    Wake,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunStatus {
+    Completed,
+    Deadlocked,
+}
+
+#[derive(Clone, Copy)]
+struct Scheduler {
+    tasks: [Option<Task>; MAX_TASKS],
+    current: Option<usize>,
+    status: Option<RunStatus>,
+    quantum_deadline_ticks: u64,
+    #[cfg(test)]
+    trace: [TraceEvent; TRACE_CAPACITY],
+    #[cfg(test)]
+    trace_len: usize,
+}
+
+fn sleep_deadline(now_ticks: u64, milliseconds: usize, frequency_hz: u64) -> Option<u64> {
+    if milliseconds == 0 || frequency_hz == 0 {
+        return None;
+    }
+    let milliseconds = u64::try_from(milliseconds).ok()?;
+    let scaled_ticks = frequency_hz.checked_mul(milliseconds)?;
+    let whole_ticks = scaled_ticks / 1000;
+    let rounded_ticks = whole_ticks.checked_add(u64::from(scaled_ticks % 1000 != 0))?;
+    now_ticks.checked_add(rounded_ticks)
+}
+
+impl Scheduler {
+    const fn new() -> Self {
+        Self {
+            tasks: [None; MAX_TASKS],
+            current: None,
+            status: None,
+            quantum_deadline_ticks: 0,
+            #[cfg(test)]
+            trace: [TraceEvent {
+                from: 0,
+                to: 0,
+                reason: SwitchReason::Timer,
+            }; TRACE_CAPACITY],
+            #[cfg(test)]
+            trace_len: 0,
+        }
+    }
+
+    fn next_ready(&self, after: usize) -> Option<usize> {
+        // Larger priorities win; the scan order rotates equal priorities.
+        let mut selected: Option<usize> = None;
+        for offset in 1..=MAX_TASKS {
+            let index = (after + offset) % MAX_TASKS;
+            if let Some(task) = self.tasks[index].as_ref() {
+                if task.state == TaskState::Ready
+                    && selected
+                        .map(|best| task.priority > self.tasks[best].unwrap().priority)
+                        .unwrap_or(true)
+                {
+                    selected = Some(index);
+                }
+            }
+        }
+        selected
+    }
+
+    fn wake_expired(&mut self, now_ticks: u64) -> Option<usize> {
+        let mut highest_woken: Option<(usize, u8)> = None;
+        for id in 0..MAX_TASKS {
+            let Some(task) = self.tasks[id].as_mut() else {
+                continue;
+            };
+            if task.state != TaskState::Blocked
+                || !task
+                    .wake_deadline_ticks
+                    .is_some_and(|deadline| deadline <= now_ticks)
+            {
+                continue;
+            }
+            assert!(matches!(task.waiting, Some(Wait::Sleep | Wait::Budget)));
+            task.state = TaskState::Ready;
+            task.waiting = None;
+            task.wake_deadline_ticks = None;
+            task.ticks_used_in_quantum = 0;
+            let priority = task.priority;
+            if highest_woken
+                .map(|(_, best_priority)| priority > best_priority)
+                .unwrap_or(true)
+            {
+                highest_woken = Some((id, priority));
+            }
+        }
+        highest_woken.map(|(id, _)| id)
+    }
+
+    fn has_future_timer_wait(&self, now_ticks: u64) -> bool {
+        self.tasks.iter().flatten().any(|task| {
+            task.state == TaskState::Blocked
+                && task
+                    .wake_deadline_ticks
+                    .is_some_and(|deadline| deadline > now_ticks)
+        })
+    }
+
+    fn program_next_timer(&self, now_ticks: u64) {
+        let next_deadline = self
+            .tasks
+            .iter()
+            .flatten()
+            .filter(|task| task.state == TaskState::Blocked)
+            .filter_map(|task| task.wake_deadline_ticks)
+            .filter(|deadline| *deadline > now_ticks)
+            .fold(self.quantum_deadline_ticks, u64::min);
+        crate::timer::program_deadline(next_deadline);
+    }
+
+    fn advance_timer(&mut self, now_ticks: u64) -> (bool, Option<usize>) {
+        let quantum_due = now_ticks >= self.quantum_deadline_ticks;
+        let woken = self.wake_expired(now_ticks);
+        if quantum_due {
+            self.quantum_deadline_ticks =
+                now_ticks.saturating_add(crate::timer::scheduler_quantum_ticks());
+        }
+        self.program_next_timer(now_ticks);
+        (quantum_due, woken)
+    }
+
+    fn save_current(
+        &mut self,
+        frame: &TrapFrame,
+        mepc: usize,
+        state: TaskState,
+        wait: Option<Wait>,
+    ) {
+        let current = self.current.expect("no running task");
+        let task = self.tasks[current].as_mut().expect("missing running task");
+        assert_eq!(task.state, TaskState::Running);
+        task.context.registers = frame.registers;
+        task.context.mepc = mepc;
+        task.state = state;
+        task.waiting = wait;
+        if state != TaskState::Blocked {
+            task.wake_deadline_ticks = None;
+        }
+    }
+
+    fn switch(&mut self, frame: &mut TrapFrame, current: usize, _reason: SwitchReason) {
+        self.advance_timer(crate::timer::time());
+        while self.next_ready(current).is_none() {
+            let now_ticks = crate::timer::time();
+            self.wake_expired(now_ticks);
+            self.program_next_timer(now_ticks);
+            if self.next_ready(current).is_some() {
+                break;
+            }
+            let waiting_for_irq = self.tasks.iter().flatten().any(|task| {
+                task.state == TaskState::Blocked
+                    && matches!(
+                        task.waiting,
+                        Some(Wait::Notify | Wait::ReceiveOrNotify { .. })
+                    )
+                    && task.owned_irq.is_some()
+            });
+            if !waiting_for_irq && !self.has_future_timer_wait(now_ticks) {
+                break;
+            }
+            #[cfg(test)]
+            for server in self.tasks.iter().flatten() {
+                if server.state == TaskState::Blocked
+                    && matches!(server.waiting, Some(Wait::ReceiveOrNotify { .. }))
+                    && self.tasks.iter().flatten().any(|client| {
+                        client.state == TaskState::Blocked
+                            && client.waiting
+                                == Some(Wait::Receive {
+                                    sender: Some(server.id),
+                                })
+                    })
+                {
+                    crate::timer::allow_uart_injection();
+                }
+            }
+            #[cfg(not(kani))]
+            let pending: usize;
+            #[cfg(not(kani))]
+            // SAFETY: The kernel is in M-mode on hart 0. WFI waits for a
+            // locally enabled interrupt and mip is an M-mode CSR.
+            unsafe {
+                asm!("wfi");
+                asm!("csrr {}, mip", out(reg) pending);
+            }
+            #[cfg(kani)]
+            let pending = 0;
+            if pending & (1 << 11) != 0 {
+                self.claim_external();
+            }
+            if pending & (1 << 7) != 0 {
+                crate::timer::handle_interrupt();
+                self.advance_timer(crate::timer::time());
+            }
+        }
+        if let Some(next) = self.next_ready(current) {
+            #[cfg(test)]
+            if next != current {
+                assert!(self.trace_len < TRACE_CAPACITY, "scheduler trace is full");
+                self.trace[self.trace_len] = TraceEvent {
+                    from: current as u8,
+                    to: next as u8,
+                    reason: _reason,
+                };
+                self.trace_len += 1;
+            }
+            let task = self.tasks[next].as_mut().expect("missing ready task");
+            task.state = TaskState::Running;
+            crate::pmp::activate(task.id, task.mmio);
+            frame.registers = task.context.registers;
+            #[cfg(not(kani))]
+            // SAFETY: The selected context was saved from, or initialized for,
+            // a validated user entry; M-mode owns mepc until mret.
+            unsafe {
+                asm!("csrw mepc, {}", in(reg) task.context.mepc)
+            };
+            self.current = Some(next);
+        } else {
+            self.status = Some(
+                if self
+                    .tasks
+                    .iter()
+                    .flatten()
+                    .any(|task| task.state == TaskState::Blocked)
+                {
+                    RunStatus::Deadlocked
+                } else {
+                    RunStatus::Completed
+                },
+            );
+            self.current = None;
+            crate::trap::finish_user_task(frame, 0, 0);
+        }
+    }
+
+    fn claim_external(&mut self) -> Option<usize> {
+        let irq = crate::plic::claim()?;
+        let task = self
+            .tasks
+            .iter_mut()
+            .flatten()
+            .find(|task| task.owned_irq == Some(irq) && task.state != TaskState::Terminated)
+            .expect("claimed IRQ without a live owner");
+        assert!(!task.irq_in_flight, "IRQ already in flight");
+        task.irq_in_flight = true;
+        #[cfg(test)]
+        {
+            task.irq_claim_count += 1;
+        }
+        task.pending_notifications |= 1usize << irq;
+        if task.state == TaskState::Blocked {
+            match task.waiting {
+                Some(Wait::Notify) => {
+                    task.context.registers[10] = task.pending_notifications;
+                }
+                Some(Wait::ReceiveOrNotify { .. }) => {
+                    task.context.registers[10] = crate::ipc::NOTIFICATION;
+                    task.context.registers[11] = task.pending_notifications;
+                }
+                _ => return None,
+            }
+            task.pending_notifications = 0;
+            task.waiting = None;
+            task.wake_deadline_ticks = None;
+            task.ticks_used_in_quantum = 0;
+            task.state = TaskState::Ready;
+            Some(task.id)
+        } else {
+            None
+        }
+    }
+}
+
+struct SharedScheduler(UnsafeCell<Scheduler>);
+
+// SAFETY: Only hart 0 accesses the scheduler, with machine interrupts disabled
+// and without re-entering with_state while its mutable reference is live.
+unsafe impl Sync for SharedScheduler {}
+
+static STATE: SharedScheduler = SharedScheduler(UnsafeCell::new(Scheduler::new()));
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub struct Report {
+    pub tasks: [Option<Task>; MAX_TASKS],
+    pub status: RunStatus,
+    #[cfg(test)]
+    trace: [TraceEvent; TRACE_CAPACITY],
+    #[cfg(test)]
+    trace_len: usize,
+}
+
+#[cfg(test)]
+impl Report {
+    pub fn trace(&self) -> &[TraceEvent] {
+        &self.trace[..self.trace_len]
+    }
+}
+
+struct InterruptGuard {
+    was_enabled: bool,
+}
+
+impl InterruptGuard {
+    fn new() -> Self {
+        #[cfg(not(kani))]
+        {
+            let status: usize;
+            // SAFETY: The single kernel hart accesses mstatus in M-mode and
+            // atomically disables machine interrupts before accessing STATE.
+            unsafe { asm!("csrrci {}, mstatus, 8", out(reg) status) };
+            Self {
+                was_enabled: status & 8 != 0,
+            }
+        }
+        #[cfg(kani)]
+        {
+            Self { was_enabled: false }
+        }
+    }
+}
+
+impl Drop for InterruptGuard {
+    fn drop(&mut self) {
+        if self.was_enabled {
+            #[cfg(not(kani))]
+            // SAFETY: This restores the M-mode interrupt bit saved by the guard,
+            // after guarded scheduler references have gone out of scope.
+            unsafe {
+                asm!("csrsi mstatus, 8")
+            };
+        }
+    }
+}
+
+fn with_state<R>(f: impl FnOnce(&mut Scheduler) -> R) -> R {
+    #[cfg(not(kani))]
+    {
+        let status: usize;
+        // SAFETY: The kernel reads its own M-mode status CSR on hart 0.
+        unsafe { asm!("csrr {}, mstatus", out(reg) status) };
+        assert_eq!(status & 8, 0, "scheduler requires interrupts disabled");
+    }
+    // SAFETY: Only hart 0 runs the scheduler, interrupts are disabled above,
+    // and callbacks must not re-enter with_state while this reference is live.
+    unsafe { f(&mut *STATE.0.get()) }
+}
+
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn sleep_ms(frame: &mut TrapFrame, mepc: usize) {
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        let milliseconds = frame.registers[10];
+        if milliseconds == 0 {
+            frame.registers[10] = crate::ipc::OK;
+            state.tasks[current].as_mut().unwrap().ticks_used_in_quantum = 0;
+            state.save_current(frame, mepc, TaskState::Ready, None);
+            state.switch(frame, current, SwitchReason::Yield);
+            return;
+        }
+
+        let Some(deadline) = sleep_deadline(
+            crate::timer::time(),
+            milliseconds,
+            crate::timer::timer_freq_hz(),
+        ) else {
+            frame.registers[10] = crate::ipc::INVALID;
+            return;
+        };
+        frame.registers[10] = crate::ipc::OK;
+        state.tasks[current].as_mut().unwrap().ticks_used_in_quantum = 0;
+        state.save_current(frame, mepc, TaskState::Blocked, Some(Wait::Sleep));
+        state.tasks[current].as_mut().unwrap().wake_deadline_ticks = Some(deadline);
+        state.switch(frame, current, SwitchReason::Block);
+    });
+}
+
+pub fn handle_timer(frame: &mut TrapFrame, mepc: usize) {
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        let (quantum_due, woken) = state.advance_timer(crate::timer::time());
+        if quantum_due {
+            let task = state.tasks[current].as_mut().expect("missing running task");
+            assert_eq!(task.state, TaskState::Running);
+            task.ticks_used_in_quantum = task.ticks_used_in_quantum.saturating_add(1);
+            let budget_exhausted = task
+                .cpu_budget_ticks
+                .is_some_and(|budget| task.ticks_used_in_quantum >= budget);
+            if budget_exhausted {
+                let wake_deadline = state.quantum_deadline_ticks;
+                state.save_current(frame, mepc, TaskState::Blocked, Some(Wait::Budget));
+                state.tasks[current].as_mut().unwrap().wake_deadline_ticks = Some(wake_deadline);
+            } else {
+                state.save_current(frame, mepc, TaskState::Ready, None);
+            }
+            state.switch(frame, current, SwitchReason::Timer);
+        } else if woken.is_some_and(|id| {
+            state.tasks[id].unwrap().priority > state.tasks[current].unwrap().priority
+        }) {
+            state.save_current(frame, mepc, TaskState::Ready, None);
+            state.switch(frame, current, SwitchReason::Wake);
+        }
+    });
+}
+
+pub fn run(specs: &[TaskSpec]) -> Report {
+    assert!(!specs.is_empty() && specs.len() <= MAX_TASKS);
+    let _guard = InterruptGuard::new();
+    assert!(!active(), "scheduler is already active");
+    crate::trap::assert_ready();
+    crate::pmp::activate(0, None);
+    for (index, spec) in specs.iter().enumerate() {
+        assert!(
+            spec.cpu_budget_ticks.is_none_or(|budget| budget > 0),
+            "CPU budget must be positive"
+        );
+        if let Some(irq) = spec.owned_irq {
+            assert!(
+                (1..usize::BITS).contains(&irq),
+                "IRQ cannot fit in notification mask"
+            );
+            assert!(
+                specs[..index]
+                    .iter()
+                    .all(|other| other.owned_irq != Some(irq)),
+                "IRQ has multiple owners"
+            );
+        }
+        if let Some(region) = spec.mmio {
+            crate::pmp::validate_mmio(region);
+            for other in &specs[..index] {
+                if let Some(other) = other.mmio {
+                    let end = region.start + region.size;
+                    let other_end = other.start + other.size;
+                    assert!(
+                        end <= other.start || other_end <= region.start,
+                        "overlapping MMIO grants"
+                    );
+                }
+            }
+        }
+    }
+
+    let first = with_state(|state| {
+        *state = Scheduler::new();
+        for (id, spec) in specs.iter().copied().enumerate() {
+            state.tasks[id] = Some(Task::new(id, spec));
+        }
+        let index = state.next_ready(MAX_TASKS - 1).expect("no ready task");
+        let task = state.tasks[index].as_mut().expect("missing initial task");
+        task.state = TaskState::Running;
+        let first = *task;
+        state.current = Some(index);
+        first
+    });
+
+    crate::pmp::activate(first.id, first.mmio);
+    let (saved_timer, quantum_deadline) = crate::timer::start_scheduler_timer();
+    with_state(|state| state.quantum_deadline_ticks = quantum_deadline);
+    ACTIVE.store(true, Ordering::Release);
+    for spec in specs {
+        if let Some(irq) = spec.owned_irq {
+            crate::plic::set_enabled(irq, true);
+        }
+    }
+    // SAFETY: Task::new validated the entry and initialized the aligned stack;
+    // the trap vector and this task's PMP configuration are installed above.
+    let returned =
+        unsafe { crate::user::run_context(first.context.mepc, first.context.registers[2]) };
+    ACTIVE.store(false, Ordering::Release);
+    with_state(|state| {
+        for task in state.tasks.iter_mut().flatten() {
+            if let Some(irq) = task.owned_irq {
+                if task.irq_in_flight {
+                    crate::plic::complete(irq);
+                    task.irq_in_flight = false;
+                }
+                crate::plic::set_enabled(irq, false);
+            }
+        }
+    });
+    crate::timer::restore_timer(saved_timer);
+    crate::pmp::activate(0, None);
+
+    assert_eq!(
+        returned,
+        TaskResult {
+            cause: 0,
+            detail: 0
+        },
+        "scheduler returned unexpectedly"
+    );
+    with_state(|state| {
+        assert!(state.current.is_none(), "scheduler left a task running");
+        Report {
+            tasks: state.tasks,
+            status: state.status.expect("scheduler returned without a status"),
+            #[cfg(test)]
+            trace: state.trace,
+            #[cfg(test)]
+            trace_len: state.trace_len,
+        }
+    })
+}
+
+pub fn reschedule(
+    frame: &mut TrapFrame,
+    mepc: usize,
+    result: Option<TaskResult>,
+    reason: SwitchReason,
+) {
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        if let Some(result) = result {
+            state.save_current(frame, mepc, TaskState::Terminated, None);
+            let task = state.tasks[current].as_mut().unwrap();
+            task.result = Some(result);
+            if let Some(irq) = task.owned_irq {
+                if task.irq_in_flight {
+                    crate::plic::complete(irq);
+                    task.irq_in_flight = false;
+                }
+                crate::plic::set_enabled(irq, false);
+            }
+            crate::ipc::peer_terminated(&mut state.tasks, current);
+        } else {
+            if reason == SwitchReason::Yield {
+                state.tasks[current].as_mut().unwrap().ticks_used_in_quantum = 0;
+            }
+            state.save_current(frame, mepc, TaskState::Ready, None);
+        }
+        state.switch(frame, current, reason);
+    });
+}
+
+pub fn handle_ipc(frame: &mut TrapFrame, mepc: usize, send: bool, notify: bool) {
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        let action = if send {
+            crate::ipc::send(&mut state.tasks, current, frame)
+        } else if notify {
+            crate::ipc::receive_or_notify(&mut state.tasks, current, frame)
+        } else {
+            crate::ipc::receive(&mut state.tasks, current, frame)
+        };
+        match action {
+            crate::ipc::Action::Block(wait) => {
+                state.tasks[current].as_mut().unwrap().ticks_used_in_quantum = 0;
+                state.save_current(frame, mepc, TaskState::Blocked, Some(wait));
+                state.switch(frame, current, SwitchReason::Block);
+            }
+
+            crate::ipc::Action::Continue { woken: Some(woken) }
+                if state.tasks[woken].unwrap().priority
+                    > state.tasks[current].unwrap().priority =>
+            {
+                state.save_current(frame, mepc, TaskState::Ready, None);
+                state.switch(frame, current, SwitchReason::Wake);
+            }
+            crate::ipc::Action::Continue { .. } => {}
+        }
+    });
+}
+
+pub fn wait_notify(frame: &mut TrapFrame, mepc: usize) {
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        let task = state.tasks[current].as_mut().unwrap();
+        if let crate::ipc::Action::Block(wait) = crate::ipc::wait_notify(task, frame) {
+            task.ticks_used_in_quantum = 0;
+            state.save_current(frame, mepc, TaskState::Blocked, Some(wait));
+            state.switch(frame, current, SwitchReason::Block);
+        }
+    });
+}
+
+pub fn ack_irq(frame: &mut TrapFrame) {
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        let task = state.tasks[current].as_mut().unwrap();
+        let irq = frame.registers[10];
+        if task.owned_irq.map(|owned| owned as usize) != Some(irq) || !task.irq_in_flight {
+            frame.registers[10] = crate::ipc::INVALID;
+        } else {
+            crate::plic::complete(irq as u32);
+            task.irq_in_flight = false;
+            frame.registers[10] = crate::ipc::OK;
+        }
+    });
+}
+
+pub fn handle_external(frame: &mut TrapFrame, mepc: usize) {
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        if let Some(woken) = state.claim_external() {
+            if state.tasks[woken].unwrap().priority > state.tasks[current].unwrap().priority {
+                state.save_current(frame, mepc, TaskState::Ready, None);
+                state.switch(frame, current, SwitchReason::Wake);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_case]
+    fn combined_receive_preserves_sender_filter_and_notification_priority() {
+        let spec = TaskSpec {
+            entry: crate::user::task_alpha as *const () as usize,
+            priority: 1,
+            mmio: None,
+            owned_irq: None,
+            cpu_budget_ticks: None,
+        };
+        let mut tasks = [None; MAX_TASKS];
+        for (id, slot) in tasks.iter_mut().enumerate().take(3) {
+            *slot = Some(Task::new(id, spec));
+        }
+
+        let mut frame = TrapFrame { registers: [0; 32] };
+        tasks[0].as_mut().unwrap().pending_notifications = 1 << 10;
+        tasks[1].as_mut().unwrap().state = TaskState::Blocked;
+        tasks[1].as_mut().unwrap().waiting = Some(Wait::Send { target: 0 });
+        frame.registers[10] = 2;
+        assert!(matches!(
+            crate::ipc::receive_or_notify(&mut tasks, 0, &mut frame),
+            crate::ipc::Action::Continue { woken: None }
+        ));
+        assert_eq!(frame.registers[10], usize::MAX);
+        assert_eq!(frame.registers[11], 1 << 10);
+        assert_eq!(tasks[0].unwrap().pending_notifications, 0);
+
+        for invalid_sender in [0, 3] {
+            frame.registers[10] = invalid_sender;
+            assert!(matches!(
+                crate::ipc::receive_or_notify(&mut tasks, 0, &mut frame),
+                crate::ipc::Action::Continue { woken: None }
+            ));
+            assert_eq!(frame.registers[10], crate::ipc::COMBINED_INVALID);
+            assert_ne!(frame.registers[10], usize::MAX);
+        }
+        frame.registers[10] = 0;
+        assert!(matches!(
+            crate::ipc::receive(&mut tasks, 0, &mut frame),
+            crate::ipc::Action::Continue { woken: None }
+        ));
+        assert_eq!(frame.registers[10], crate::ipc::INVALID);
+
+        frame.registers[10] = 2;
+        assert!(matches!(
+            crate::ipc::receive_or_notify(&mut tasks, 0, &mut frame),
+            crate::ipc::Action::Block(Wait::ReceiveOrNotify { sender: Some(2) })
+        ));
+        tasks[2].as_mut().unwrap().state = TaskState::Blocked;
+        tasks[2].as_mut().unwrap().waiting = Some(Wait::Send { target: 0 });
+        tasks[2].as_mut().unwrap().context.registers[11..15].copy_from_slice(&[11, 22, 33, 44]);
+        assert!(matches!(
+            crate::ipc::receive_or_notify(&mut tasks, 0, &mut frame),
+            crate::ipc::Action::Continue { woken: Some(2) }
+        ));
+        assert_eq!(frame.registers[10], 2);
+        assert_eq!(&frame.registers[11..15], &[11, 22, 33, 44]);
+        assert_eq!(tasks[1].unwrap().state, TaskState::Blocked);
+
+        tasks[0].as_mut().unwrap().state = TaskState::Blocked;
+        tasks[0].as_mut().unwrap().waiting = Some(Wait::ReceiveOrNotify { sender: Some(2) });
+        frame.registers[10] = 0;
+        assert!(matches!(
+            crate::ipc::send(&mut tasks, 1, &mut frame),
+            crate::ipc::Action::Block(Wait::Send { target: 0 })
+        ));
+        frame.registers[10] = 0;
+        frame.registers[11] = 99;
+        assert!(matches!(
+            crate::ipc::send(&mut tasks, 2, &mut frame),
+            crate::ipc::Action::Continue { woken: Some(0) }
+        ));
+        assert_eq!(tasks[0].unwrap().context.registers[10], 2);
+        assert_eq!(tasks[0].unwrap().context.registers[11], 99);
+
+        tasks[0].as_mut().unwrap().state = TaskState::Blocked;
+        tasks[0].as_mut().unwrap().waiting = Some(Wait::ReceiveOrNotify { sender: Some(2) });
+        tasks[1].as_mut().unwrap().state = TaskState::Terminated;
+        crate::ipc::peer_terminated(&mut tasks, 1);
+        assert_eq!(tasks[0].unwrap().state, TaskState::Blocked);
+        tasks[2].as_mut().unwrap().state = TaskState::Terminated;
+        crate::ipc::peer_terminated(&mut tasks, 2);
+        assert_eq!(tasks[0].unwrap().state, TaskState::Ready);
+        assert_eq!(
+            tasks[0].unwrap().context.registers[10],
+            crate::ipc::PEER_GONE
+        );
+        tasks[0].as_mut().unwrap().state = TaskState::Running;
+        frame.registers[10] = crate::ipc::ANY;
+        assert!(matches!(
+            crate::ipc::receive_or_notify(&mut tasks, 0, &mut frame),
+            crate::ipc::Action::Block(Wait::ReceiveOrNotify { sender: None })
+        ));
+        tasks[0].as_mut().unwrap().state = TaskState::Blocked;
+        tasks[0].as_mut().unwrap().waiting = Some(Wait::ReceiveOrNotify { sender: None });
+        crate::ipc::peer_terminated(&mut tasks, 2);
+        assert_eq!(tasks[0].unwrap().state, TaskState::Blocked);
+    }
+
+    #[test_case]
+    fn notification_wait_returns_and_clears_pending_bits() {
+        let spec = TaskSpec {
+            entry: crate::user::task_alpha as *const () as usize,
+            priority: 1,
+            mmio: None,
+            owned_irq: Some(crate::plic::UART_IRQ),
+            cpu_budget_ticks: None,
+        };
+        let mut task = Task::new(0, spec);
+        let mut frame = TrapFrame { registers: [0; 32] };
+        assert!(matches!(
+            crate::ipc::wait_notify(&mut task, &mut frame),
+            crate::ipc::Action::Block(Wait::Notify)
+        ));
+        task.pending_notifications = 1 << crate::plic::UART_IRQ;
+        assert!(matches!(
+            crate::ipc::wait_notify(&mut task, &mut frame),
+            crate::ipc::Action::Continue { woken: None }
+        ));
+        assert_eq!(frame.registers[10], 1 << crate::plic::UART_IRQ);
+        assert_eq!(task.pending_notifications, 0);
+        assert!(matches!(
+            crate::ipc::wait_notify(&mut task, &mut frame),
+            crate::ipc::Action::Block(Wait::Notify)
+        ));
+        task.owned_irq = None;
+        assert!(matches!(
+            crate::ipc::wait_notify(&mut task, &mut frame),
+            crate::ipc::Action::Block(Wait::Notify)
+        ));
+    }
+
+    #[test_case]
+    fn selection_skips_blocked_and_terminated_tasks() {
+        let mut scheduler = Scheduler::new();
+        let spec = TaskSpec {
+            entry: crate::user::task_alpha as *const () as usize,
+            priority: 1,
+            mmio: None,
+            owned_irq: None,
+            cpu_budget_ticks: None,
+        };
+        for id in 0..MAX_TASKS {
+            scheduler.tasks[id] = Some(Task::new(id, spec));
+        }
+        scheduler.tasks[1].as_mut().unwrap().priority = u8::MAX;
+        scheduler.tasks[2].as_mut().unwrap().priority = u8::MAX;
+        scheduler.tasks[2].as_mut().unwrap().state = TaskState::Blocked;
+        scheduler.tasks[3].as_mut().unwrap().priority = u8::MAX;
+        scheduler.tasks[3].as_mut().unwrap().state = TaskState::Terminated;
+        assert_eq!(scheduler.next_ready(0), Some(1));
+
+        scheduler.tasks[0].as_mut().unwrap().priority = u8::MAX;
+        assert_eq!(scheduler.next_ready(0), Some(1));
+        assert_eq!(scheduler.next_ready(1), Some(0));
+        scheduler.tasks[0].as_mut().unwrap().state = TaskState::Blocked;
+        scheduler.tasks[1].as_mut().unwrap().state = TaskState::Blocked;
+        assert_eq!(scheduler.next_ready(1), None);
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    fn task(
+        id: usize,
+        state: TaskState,
+        priority: u8,
+        waiting: Option<Wait>,
+        wake_deadline_ticks: Option<u64>,
+        ticks_used_in_quantum: u32,
+    ) -> Task {
+        Task {
+            id,
+            state,
+            priority,
+            context: crate::task::Context {
+                registers: [0; 32],
+                mepc: 0,
+            },
+            memory_start: 0,
+            memory_end: 0,
+            mmio: None,
+            waiting,
+            wake_deadline_ticks,
+            cpu_budget_ticks: None,
+            ticks_used_in_quantum,
+            pending_notifications: 0,
+            owned_irq: None,
+            irq_in_flight: false,
+            result: None,
+        }
+    }
+
+    #[kani::proof]
+    fn selected_task_is_ready_and_has_highest_priority() {
+        let mut scheduler = Scheduler::new();
+        for id in 0..MAX_TASKS {
+            let state: TaskState = kani::any();
+            let priority: u8 = kani::any();
+            scheduler.tasks[id] = Some(task(id, state, priority, None, None, 0));
+        }
+        let after: usize = kani::any();
+        kani::assume(after < MAX_TASKS);
+
+        match scheduler.next_ready(after) {
+            Some(selected) => {
+                let selected_task = scheduler.tasks[selected].unwrap();
+                assert_eq!(selected_task.state, TaskState::Ready);
+                for id in 0..MAX_TASKS {
+                    let candidate = scheduler.tasks[id].unwrap();
+                    if candidate.state == TaskState::Ready {
+                        assert!(selected_task.priority >= candidate.priority);
+                    }
+                }
+            }
+            None => {
+                for id in 0..MAX_TASKS {
+                    let candidate = scheduler.tasks[id].unwrap();
+                    assert_ne!(candidate.state, TaskState::Ready);
+                }
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn expired_timer_wakes_ready_tasks_and_preserves_priority_without_overflow() {
+        let now_ticks: u64 = kani::any();
+        let milliseconds: usize = kani::any();
+        let frequency_hz: u64 = kani::any();
+        if let Some(deadline) = sleep_deadline(now_ticks, milliseconds, frequency_hz) {
+            assert!(milliseconds > 0);
+            assert!(frequency_hz > 0);
+            assert!(deadline > now_ticks);
+        }
+
+        let mut scheduler = Scheduler::new();
+        let priority_sleeping: u8 = kani::any();
+        let priority_ready: u8 = kani::any();
+        let ticks_used: u32 = kani::any();
+        let wait = if kani::any::<bool>() {
+            Wait::Sleep
+        } else {
+            Wait::Budget
+        };
+        let wake_deadline_ticks: u64 = kani::any();
+        scheduler.tasks[0] = Some(task(
+            0,
+            TaskState::Blocked,
+            priority_sleeping,
+            Some(wait),
+            Some(wake_deadline_ticks),
+            ticks_used,
+        ));
+        scheduler.tasks[1] = Some(task(1, TaskState::Ready, priority_ready, None, None, 0));
+
+        let before = scheduler.tasks[0].unwrap();
+        scheduler.wake_expired(now_ticks);
+        let actual = scheduler.tasks[0].unwrap();
+        if wake_deadline_ticks <= now_ticks {
+            assert_eq!(actual.state, TaskState::Ready);
+            assert_eq!(actual.waiting, None);
+            assert_eq!(actual.wake_deadline_ticks, None);
+            assert_eq!(actual.ticks_used_in_quantum, 0);
+        } else {
+            assert_eq!(actual.state, before.state);
+            assert_eq!(actual.waiting, before.waiting);
+            assert_eq!(actual.wake_deadline_ticks, before.wake_deadline_ticks);
+            assert_eq!(actual.ticks_used_in_quantum, before.ticks_used_in_quantum);
+        }
+
+        let selected = scheduler.next_ready(0).unwrap();
+        let selected_task = scheduler.tasks[selected].unwrap();
+        assert_eq!(selected_task.state, TaskState::Ready);
+        assert!(selected_task.priority >= priority_ready);
+        if wake_deadline_ticks <= now_ticks {
+            assert!(selected_task.priority >= priority_sleeping);
+        }
+    }
+}

@@ -1,0 +1,10 @@
+[build]
+target = "riscv64gc-unknown-none-elf"
+
+[target.riscv64gc-unknown-none-elf]
+rustflags = ["-C", "link-arg=-Tsrc/linker.ld"]
+runner = "qemu-system-riscv64 -machine virt -bios none -nographic -kernel"
+
+[target.riscv32imac-unknown-none-elf]
+rustflags = ["-C", "link-arg=-Tsrc/linker.ld", "-C", "target-feature=+zicsr,+zifencei"]
+runner = "qemu-system-riscv32 -machine virt -bios none -nographic -kernel"

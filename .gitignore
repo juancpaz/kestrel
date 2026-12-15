@@ -1,0 +1,10 @@
+# Rust build artifacts and generated audit evidence.
+/target/
+
+# Python bytecode.
+__pycache__/
+*.py[cod]
+
+# Operating system metadata.
+.DS_Store
+Thumbs.db

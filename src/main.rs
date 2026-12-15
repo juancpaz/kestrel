@@ -1,0 +1,1132 @@
+#![cfg_attr(not(kani), no_std)]
+#![cfg_attr(not(kani), no_main)]
+#![cfg_attr(not(kani), feature(custom_test_frameworks))]
+#![cfg_attr(not(kani), test_runner(crate::test_runner))]
+#![cfg_attr(not(kani), reexport_test_harness_main = "test_main")]
+#![cfg_attr(kani, allow(dead_code))]
+
+#[cfg(not(kani))]
+#[macro_use]
+mod arch;
+#[cfg(not(kani))]
+mod boot;
+#[cfg(not(kani))]
+mod console;
+mod ipc;
+#[cfg(not(kani))]
+mod panic;
+#[cfg(not(kani))]
+mod platform;
+#[cfg(kani)]
+mod platform {
+    pub struct Platform;
+
+    pub trait PlatformHal {
+        const UART_BASE: usize;
+    }
+
+    impl PlatformHal for Platform {
+        const UART_BASE: usize = 0;
+    }
+}
+#[cfg(not(kani))]
+mod plic;
+mod pmp;
+#[cfg(not(kani))]
+pub mod power;
+mod scheduler;
+pub mod task;
+#[cfg(not(kani))]
+mod timer;
+#[cfg(not(kani))]
+mod trap;
+#[cfg(kani)]
+mod trap {
+    pub(crate) struct TrapFrame {
+        pub registers: [usize; 32],
+    }
+
+    pub fn assert_ready() {}
+
+    pub fn finish_user_task(_frame: &mut TrapFrame, _result: usize, _detail: usize) {}
+}
+#[cfg(not(kani))]
+mod user;
+#[cfg(kani)]
+mod plic {
+    pub const UART_IRQ: u32 = 10;
+
+    pub fn claim() -> Option<u32> {
+        None
+    }
+
+    pub fn complete(_irq: u32) {}
+
+    pub fn set_enabled(_irq: u32, _enabled: bool) {}
+}
+#[cfg(kani)]
+mod timer {
+    pub struct SavedTimer;
+
+    pub fn allow_uart_injection() {}
+
+    pub fn handle_interrupt() {}
+
+    pub fn program_deadline(_deadline: u64) {}
+
+    pub fn restore_timer(_saved: SavedTimer) {}
+
+    pub fn scheduler_quantum_ticks() -> u64 {
+        1
+    }
+
+    pub fn timer_freq_hz() -> u64 {
+        1_000
+    }
+
+    pub fn start_scheduler_timer() -> (SavedTimer, u64) {
+        (SavedTimer, 1)
+    }
+
+    pub fn time() -> u64 {
+        0
+    }
+}
+#[cfg(kani)]
+mod user {
+    use crate::task::TaskResult;
+
+    /// # Safety
+    ///
+    /// This model replaces the hardware context transition. Callers must still
+    /// satisfy the real implementation's entry, stack, PMP and trap preconditions.
+    pub unsafe fn run_context(_entry: usize, _stack: usize) -> TaskResult {
+        TaskResult {
+            cause: 0,
+            detail: 0,
+        }
+    }
+}
+#[cfg(all(test, not(kani)))]
+mod user_ipc_tests;
+#[cfg(not(kani))]
+mod user_uart;
+
+#[cfg(not(kani))]
+use crate::platform::{Platform, PlatformHal};
+#[cfg(not(kani))]
+pub(crate) use console::{print, println};
+
+#[cfg(all(not(test), not(kani)))]
+use core::arch::asm;
+
+#[cfg(not(kani))]
+#[no_mangle]
+pub extern "C" fn kmain() -> ! {
+    Platform::early_init();
+    #[cfg(test)]
+    {
+        test_main();
+        panic!("test runner returned");
+    }
+
+    #[cfg(not(test))]
+    run_demo()
+}
+
+#[cfg(kani)]
+fn main() {}
+
+#[cfg(all(not(test), not(kani)))]
+fn run_demo() -> ! {
+    let mhartid: usize;
+    let misa: usize;
+    // SAFETY: Boot enters this function on hart 0 in M-mode, which can read
+    // these architectural CSRs without accessing memory.
+    unsafe {
+        asm!("csrr {}, mhartid", out(reg) mhartid);
+        asm!("csrr {}, misa", out(reg) misa);
+    }
+
+    print!("Kestrel microkernel booting\n");
+    println!("mhartid: {:#x}", mhartid);
+    println!("misa: {:#x}", misa);
+
+    trap::init();
+    plic::init();
+    timer::init();
+
+    while timer::ticks() < 3 {
+        // SAFETY: WFI is executed by the kernel in M-mode with a timer enabled.
+        unsafe { asm!("wfi") };
+    }
+
+    pmp::init();
+    let result = user::run(user::user_demo as *const () as usize);
+    assert_eq!(
+        result,
+        user::UserResult {
+            cause: 0,
+            detail: 0
+        }
+    );
+
+    let report = scheduler::run(&[
+        task::TaskSpec {
+            entry: user_uart::uart_server_task as *const () as usize,
+            priority: 2,
+            mmio: Some(task::MmioRegion::UART),
+            owned_irq: Some(plic::UART_IRQ),
+            cpu_budget_ticks: None,
+        },
+        task::TaskSpec {
+            entry: user_uart::client_task as *const () as usize,
+            priority: 1,
+            mmio: None,
+            owned_irq: None,
+            cpu_budget_ticks: None,
+        },
+    ]);
+    assert_eq!(report.status, scheduler::RunStatus::Completed);
+    for (id, task) in report
+        .tasks
+        .iter()
+        .enumerate()
+        .filter_map(|(id, t)| t.map(|task| (id, task)))
+    {
+        assert_eq!(task.state, task::TaskState::Terminated);
+        assert_eq!(
+            task.result,
+            Some(task::TaskResult {
+                cause: 0,
+                detail: if id == 0 { user_uart::MESSAGE.len() } else { 0 }
+            })
+        );
+    }
+
+    println!("Kestrel shutdown");
+    power::shutdown_ok()
+}
+
+#[cfg(all(test, not(kani)))]
+trait Testable {
+    fn run(&self);
+}
+
+#[cfg(all(test, not(kani)))]
+impl<T: Fn()> Testable for T {
+    fn run(&self) {
+        print!("{}... ", core::any::type_name::<T>());
+        self();
+        println!("[ok]");
+    }
+}
+
+#[cfg(all(test, not(kani)))]
+fn test_runner(tests: &[&dyn Testable]) -> ! {
+    println!("Running {} tests", tests.len());
+    trap::init();
+    plic::init();
+    pmp::init();
+    for test in tests {
+        test.run();
+    }
+    power::shutdown_ok()
+}
+
+#[cfg(all(test, not(kani)))]
+mod tests {
+    use core::arch::asm;
+    use core::ptr::addr_of;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    static BSS_VALUE: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" {
+        static _text_start: u8;
+        static _text_end: u8;
+        static _rodata_start: u8;
+        static _rodata_end: u8;
+        static _data_end: u8;
+        static _bss_start: u8;
+        static _bss_end: u8;
+        static _data_start: u8;
+        static _kernel_end: u8;
+        static _user_start: u8;
+        static _user_code_end: u8;
+        static _user_data_start: u8;
+        static _user_end: u8;
+    }
+
+    #[test_case]
+    fn memory_boundaries_are_page_aligned() {
+        let boundaries = [
+            addr_of!(_text_start) as usize,
+            addr_of!(_text_end) as usize,
+            addr_of!(_rodata_start) as usize,
+            addr_of!(_rodata_end) as usize,
+            addr_of!(_data_start) as usize,
+            addr_of!(_data_end) as usize,
+            addr_of!(_bss_start) as usize,
+            addr_of!(_bss_end) as usize,
+            addr_of!(_kernel_end) as usize,
+            addr_of!(_user_start) as usize,
+            addr_of!(_user_code_end) as usize,
+            addr_of!(_user_end) as usize,
+        ];
+        assert_eq!(boundaries[0], 0x8000_0000);
+        assert!(boundaries
+            .iter()
+            .all(|address| address.is_multiple_of(4096)));
+        assert!(boundaries.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(addr_of!(_user_data_start) as usize, boundaries[10]);
+        assert_eq!(boundaries[10] - boundaries[9], 4096);
+        assert_eq!(boundaries[11] - boundaries[9], 16 * 1024);
+    }
+
+    #[test_case]
+    fn boot_hart_id_is_zero() {
+        let mhartid: usize;
+        // SAFETY: The test runner executes on the boot hart in M-mode.
+        unsafe { asm!("csrr {}, mhartid", out(reg) mhartid) };
+        assert_eq!(mhartid, 0);
+    }
+
+    #[test_case]
+    fn clint_time_advances() {
+        let start = crate::timer::time();
+        for _ in 0..1_000_000 {
+            if crate::timer::time() > start {
+                return;
+            }
+        }
+        panic!("CLINT mtime did not advance");
+    }
+
+    #[test_case]
+    fn bss_is_zeroed_and_writable() {
+        let address = addr_of!(BSS_VALUE) as usize;
+        let start = addr_of!(_bss_start) as usize;
+        let end = addr_of!(_bss_end) as usize;
+        assert!(address >= start && address + core::mem::size_of_val(&BSS_VALUE) <= end);
+        assert_eq!(BSS_VALUE.load(Ordering::Relaxed), 0);
+        BSS_VALUE.store(40, Ordering::Relaxed);
+        assert_eq!(BSS_VALUE.fetch_add(2, Ordering::Relaxed), 40);
+        assert_eq!(BSS_VALUE.load(Ordering::Relaxed), 42);
+    }
+
+    #[test_case]
+    fn user_syscalls_exit_cleanly() {
+        let result = crate::user::run(crate::user::user_demo as *const () as usize);
+        assert_eq!(
+            result,
+            crate::user::UserResult {
+                cause: 0,
+                detail: 0
+            }
+        );
+    }
+
+    #[test_case]
+    fn user_cannot_read_kernel_or_uart() {
+        let kernel = crate::user::run(crate::user::user_read_kernel as *const () as usize);
+        assert_eq!(kernel.cause, 5);
+        assert_eq!(kernel.detail, addr_of!(_data_start) as usize);
+        let uart = crate::user::run(crate::user::user_read_uart as *const () as usize);
+        assert_eq!(
+            uart,
+            crate::user::UserResult {
+                cause: 5,
+                detail: crate::task::MmioRegion::UART.start
+            }
+        );
+    }
+
+    #[test_case]
+    fn user_code_and_data_obey_w_x() {
+        let write = crate::user::run(crate::user::user_write_code as *const () as usize);
+        assert_eq!(write.cause, 7);
+        assert_eq!(write.detail, crate::user::user_demo as *const () as usize);
+        let execute = crate::user::run(crate::user::user_execute_data as *const () as usize);
+        assert_eq!(execute.cause, 1);
+        assert_eq!(execute.detail, addr_of!(_user_data_start) as usize);
+    }
+
+    #[test_case]
+    fn user_registers_and_trap_stack_are_isolated() {
+        for _ in 0..2 {
+            let result = crate::user::run(crate::user::user_check_registers as *const () as usize);
+            assert_eq!(
+                result,
+                crate::user::UserResult {
+                    cause: 0,
+                    detail: 0
+                }
+            );
+        }
+    }
+
+    #[test_case]
+    fn user_timer_interrupt_returns_to_user() {
+        let before = crate::timer::ticks();
+        crate::timer::arm_test_interrupt();
+        let result = crate::user::run(crate::user::user_wait_for_timer as *const () as usize);
+        crate::timer::disarm_test_interrupt();
+        assert_eq!(
+            result,
+            crate::user::UserResult {
+                cause: 0,
+                detail: 0
+            }
+        );
+        assert_eq!(crate::timer::ticks(), before + 1);
+    }
+
+    #[test_case]
+    fn scheduler_sleep_wakes_at_deadline_and_restores_priority() {
+        let report = crate::scheduler::run(&[
+            crate::task::TaskSpec {
+                entry: crate::user::user_sleep_high as *const () as usize,
+                priority: 9,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+            crate::task::TaskSpec {
+                entry: crate::user::user_sleep_low as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+        ]);
+        let high = report.tasks[0].unwrap();
+        let low = report.tasks[1].unwrap();
+        assert_eq!(high.state, crate::task::TaskState::Terminated);
+        assert_eq!(low.state, crate::task::TaskState::Terminated);
+        assert_eq!(high.result.unwrap().cause, 0);
+        assert!(
+            (200_000..400_000).contains(&high.result.unwrap().detail),
+            "sleep elapsed ticks: {}",
+            high.result.unwrap().detail
+        );
+        assert_eq!(low.result.unwrap().detail, 42);
+        assert!(report.trace().iter().any(|event| {
+            event.from == 1
+                && event.to == 0
+                && matches!(
+                    event.reason,
+                    crate::scheduler::SwitchReason::Timer | crate::scheduler::SwitchReason::Wake
+                )
+        }));
+    }
+
+    #[test_case]
+    fn scheduler_sleep_zero_yields_without_blocking() {
+        let report = crate::scheduler::run(&[
+            crate::task::TaskSpec {
+                entry: crate::user::user_sleep_zero_alpha as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+            crate::task::TaskSpec {
+                entry: crate::user::user_sleep_zero_beta as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+        ]);
+        assert_eq!(
+            report.trace()[0],
+            crate::scheduler::TraceEvent {
+                from: 0,
+                to: 1,
+                reason: crate::scheduler::SwitchReason::Yield,
+            }
+        );
+        assert_eq!(report.tasks[0].unwrap().result.unwrap().detail, 1);
+        assert_eq!(report.tasks[1].unwrap().result.unwrap().detail, 2);
+    }
+
+    #[test_case]
+    fn scheduler_cpu_budget_allows_lower_priority_task_to_progress() {
+        let report = crate::scheduler::run(&[
+            crate::task::TaskSpec {
+                entry: crate::user::user_budget_high as *const () as usize,
+                priority: 9,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: Some(1),
+            },
+            crate::task::TaskSpec {
+                entry: crate::user::user_budget_low as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+        ]);
+        assert_eq!(
+            report.tasks[0].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 0,
+                detail: 0,
+            })
+        );
+        assert_eq!(
+            report.tasks[1].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 0,
+                detail: 77,
+            })
+        );
+        assert!(report.trace().contains(&crate::scheduler::TraceEvent {
+            from: 0,
+            to: 1,
+            reason: crate::scheduler::SwitchReason::Timer,
+        }));
+    }
+
+    #[test_case]
+    fn user_errors_do_not_terminate_kernel() {
+        let syscall = crate::user::run(crate::user::user_unknown_syscall as *const () as usize);
+        assert_eq!(
+            syscall,
+            crate::user::UserResult {
+                cause: usize::MAX,
+                detail: 99
+            }
+        );
+        let illegal = crate::user::run(crate::user::user_illegal_instruction as *const () as usize);
+        assert_eq!(
+            illegal,
+            crate::user::UserResult {
+                cause: usize::MAX,
+                detail: 2
+            }
+        );
+    }
+
+    fn assert_trace(report: &crate::scheduler::Report, expected: &[crate::scheduler::TraceEvent]) {
+        assert!(report
+            .trace()
+            .iter()
+            .filter(|event| event.reason != crate::scheduler::SwitchReason::Timer)
+            .eq(expected.iter()));
+    }
+
+    fn assert_success(task: Option<crate::task::Task>) {
+        let task = task.expect("task missing from report");
+        assert_eq!(task.state, crate::task::TaskState::Terminated);
+        assert_eq!(
+            task.result,
+            Some(crate::task::TaskResult {
+                cause: 0,
+                detail: 0
+            })
+        );
+    }
+
+    #[test_case]
+    fn scheduler_round_robin_yields() {
+        let report = crate::scheduler::run(&[
+            crate::task::TaskSpec {
+                entry: crate::user::task_alpha as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+            crate::task::TaskSpec {
+                entry: crate::user::task_beta as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+        ]);
+        use crate::scheduler::{SwitchReason, TraceEvent};
+        assert_trace(
+            &report,
+            &[
+                TraceEvent {
+                    from: 0,
+                    to: 1,
+                    reason: SwitchReason::Yield,
+                },
+                TraceEvent {
+                    from: 1,
+                    to: 0,
+                    reason: SwitchReason::Yield,
+                },
+                TraceEvent {
+                    from: 0,
+                    to: 1,
+                    reason: SwitchReason::Exit,
+                },
+            ],
+        );
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
+    }
+
+    #[test_case]
+    fn scheduler_runs_higher_priority_first() {
+        let report = crate::scheduler::run(&[
+            crate::task::TaskSpec {
+                entry: crate::user::task_alpha as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+            crate::task::TaskSpec {
+                entry: crate::user::task_beta as *const () as usize,
+                priority: 9,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+        ]);
+        assert_trace(
+            &report,
+            &[crate::scheduler::TraceEvent {
+                from: 1,
+                to: 0,
+                reason: crate::scheduler::SwitchReason::Exit,
+            }],
+        );
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
+    }
+
+    #[test_case]
+    fn scheduler_timer_preempts_and_restores_context() {
+        let report = crate::scheduler::run(&[
+            crate::task::TaskSpec {
+                entry: crate::user::user_preempt_alpha as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+            crate::task::TaskSpec {
+                entry: crate::user::user_preempt_beta as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+        ]);
+        assert!(report.trace().contains(&crate::scheduler::TraceEvent {
+            from: 0,
+            to: 1,
+            reason: crate::scheduler::SwitchReason::Timer,
+        }));
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
+    }
+
+    #[test_case]
+    fn scheduler_isolates_task_stacks() {
+        let report = crate::scheduler::run(&[
+            crate::task::TaskSpec {
+                entry: crate::user::user_isolation_alpha as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+            crate::task::TaskSpec {
+                entry: crate::user::user_isolation_beta as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+        ]);
+        assert_success(report.tasks[0]);
+        let alpha = report.tasks[0].unwrap();
+        let beta = report.tasks[1].unwrap();
+        assert!(alpha.memory_end <= beta.memory_start);
+        assert_eq!(beta.state, crate::task::TaskState::Terminated);
+        assert_eq!(
+            beta.result,
+            Some(crate::task::TaskResult {
+                cause: 5,
+                detail: alpha.memory_end - 16
+            })
+        );
+    }
+
+    #[test_case]
+    fn scheduler_rejects_writes_to_other_task_stack() {
+        let report = crate::scheduler::run(&[
+            crate::task::TaskSpec {
+                entry: crate::user::user_isolation_alpha_write as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+            crate::task::TaskSpec {
+                entry: crate::user::user_isolation_beta_owner as *const () as usize,
+                priority: 1,
+                mmio: None,
+                owned_irq: None,
+                cpu_budget_ticks: None,
+            },
+        ]);
+        let alpha = report.tasks[0].unwrap();
+        let beta = report.tasks[1].unwrap();
+        assert_eq!(
+            alpha.result,
+            Some(crate::task::TaskResult {
+                cause: 7,
+                detail: beta.memory_end - 16
+            })
+        );
+        assert_success(Some(beta));
+    }
+
+    #[test_case]
+    fn scheduler_supports_four_tasks() {
+        let spec = crate::task::TaskSpec {
+            entry: crate::user::user_check_registers as *const () as usize,
+            priority: 1,
+            mmio: None,
+            owned_irq: None,
+            cpu_budget_ticks: None,
+        };
+        let report = crate::scheduler::run(&[spec; crate::task::MAX_TASKS]);
+        for task in report.tasks {
+            assert_success(task);
+        }
+    }
+
+    fn ipc_spec(entry: unsafe extern "C" fn(), priority: u8) -> crate::task::TaskSpec {
+        crate::task::TaskSpec {
+            entry: entry as *const () as usize,
+            priority,
+            mmio: None,
+            owned_irq: None,
+            cpu_budget_ticks: None,
+        }
+    }
+
+    fn assert_block_and_wake(report: &crate::scheduler::Report) {
+        use crate::scheduler::{SwitchReason, TraceEvent};
+        assert!(report.trace().contains(&TraceEvent {
+            from: 0,
+            to: 1,
+            reason: SwitchReason::Block,
+        }));
+        assert!(report.trace().contains(&TraceEvent {
+            from: 1,
+            to: 0,
+            reason: SwitchReason::Wake,
+        }));
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
+    }
+
+    #[test_case]
+    fn ipc_receiver_blocks_before_sender() {
+        let report = crate::scheduler::run(&[
+            ipc_spec(crate::user_ipc_tests::ipc_recv_one, 9),
+            ipc_spec(crate::user_ipc_tests::ipc_send_zero, 1),
+        ]);
+        assert_block_and_wake(&report);
+    }
+
+    #[test_case]
+    fn ipc_sender_blocks_before_receiver() {
+        let report = crate::scheduler::run(&[
+            ipc_spec(crate::user_ipc_tests::ipc_send_one, 9),
+            ipc_spec(crate::user_ipc_tests::ipc_recv_zero, 1),
+        ]);
+        assert_block_and_wake(&report);
+    }
+
+    #[test_case]
+    fn ipc_filters_sender_and_receives_any() {
+        let report = crate::scheduler::run(&[
+            ipc_spec(crate::user_ipc_tests::ipc_filter_receiver, 9),
+            ipc_spec(crate::user_ipc_tests::ipc_send_zero, 5),
+            ipc_spec(crate::user_ipc_tests::ipc_send_two_marker, 1),
+        ]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        for task in report.tasks.into_iter().take(3) {
+            assert_success(task);
+        }
+    }
+
+    #[test_case]
+    fn ipc_rejects_invalid_peers() {
+        let report =
+            crate::scheduler::run(&[ipc_spec(crate::user_ipc_tests::ipc_invalid_calls, 1)]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+    }
+
+    #[test_case]
+    fn ipc_wakes_waiters_when_peer_exits() {
+        for entry in [
+            crate::user_ipc_tests::ipc_send_wait_peer as unsafe extern "C" fn(),
+            crate::user_ipc_tests::ipc_recv_wait_peer,
+        ] {
+            let report =
+                crate::scheduler::run(&[ipc_spec(entry, 9), ipc_spec(crate::user::user_demo, 1)]);
+            assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+            assert_success(report.tasks[0]);
+            assert_success(report.tasks[1]);
+        }
+    }
+
+    #[test_case]
+    fn ipc_rejects_already_terminated_peers() {
+        for entry in [
+            crate::user_ipc_tests::ipc_send_dead_peer as unsafe extern "C" fn(),
+            crate::user_ipc_tests::ipc_recv_dead_peer,
+        ] {
+            let report =
+                crate::scheduler::run(&[ipc_spec(entry, 1), ipc_spec(crate::user::user_demo, 9)]);
+            assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+            assert_success(report.tasks[0]);
+            assert_success(report.tasks[1]);
+        }
+    }
+
+    #[test_case]
+    fn ipc_reports_all_tasks_blocked() {
+        let report = crate::scheduler::run(&[
+            ipc_spec(crate::user_ipc_tests::ipc_deadlock_zero, 1),
+            ipc_spec(crate::user_ipc_tests::ipc_deadlock_one, 1),
+        ]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Deadlocked);
+        let first = report.tasks[0].unwrap();
+        let second = report.tasks[1].unwrap();
+        assert_eq!(first.state, crate::task::TaskState::Blocked);
+        assert_eq!(first.waiting, Some(crate::task::Wait::Send { target: 1 }));
+        assert_eq!(second.state, crate::task::TaskState::Blocked);
+        assert_eq!(second.waiting, Some(crate::task::Wait::Send { target: 0 }));
+    }
+
+    #[test_case]
+    fn ipc_reports_blocked_receivers() {
+        let report = crate::scheduler::run(&[
+            ipc_spec(crate::user_ipc_tests::ipc_recv_one, 1),
+            ipc_spec(crate::user_ipc_tests::ipc_recv_zero, 1),
+        ]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Deadlocked);
+        for task in report.tasks.into_iter().take(2) {
+            let task = task.unwrap();
+            assert_eq!(task.state, crate::task::TaskState::Blocked);
+            assert_eq!(
+                task.waiting,
+                Some(crate::task::Wait::Receive { sender: None })
+            );
+        }
+    }
+
+    fn uart_specs(client: unsafe extern "C" fn()) -> [crate::task::TaskSpec; 2] {
+        let mut server = ipc_spec(crate::user_uart::uart_server_task, 9);
+        server.mmio = Some(crate::task::MmioRegion::UART);
+        server.owned_irq = Some(crate::plic::UART_IRQ);
+        [server, ipc_spec(client, 1)]
+    }
+
+    #[test_case]
+    fn uart_server_writes_from_user_mode() {
+        let report = crate::scheduler::run(&uart_specs(crate::user_uart::client_task));
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        let server = report.tasks[0].unwrap();
+        assert_eq!(server.state, crate::task::TaskState::Terminated);
+        assert_eq!(
+            server.result,
+            Some(crate::task::TaskResult {
+                cause: 0,
+                detail: crate::user_uart::MESSAGE.len()
+            })
+        );
+        assert_success(report.tasks[1]);
+    }
+
+    #[test_case]
+    fn uart_client_cannot_access_server_mmio() {
+        let specs = uart_specs(crate::user_uart::client_uart_probe);
+        let report = crate::scheduler::run(&[
+            specs[0],
+            ipc_spec(crate::user_uart::client_uart_probe, 5),
+            ipc_spec(crate::user_uart::uart_probe_supervisor_test, 1),
+        ]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_eq!(
+            report.tasks[0].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 0,
+                detail: 1
+            })
+        );
+        assert_eq!(
+            report.tasks[1].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 5,
+                detail: crate::task::MmioRegion::UART.start
+            })
+        );
+        assert_success(report.tasks[2]);
+    }
+
+    #[test_case]
+    fn uart_client_cannot_write_server_mmio() {
+        let specs = uart_specs(crate::user_uart::client_uart_write_probe);
+        let report = crate::scheduler::run(&[
+            specs[0],
+            ipc_spec(crate::user_uart::client_uart_write_probe, 5),
+            ipc_spec(crate::user_uart::uart_probe_supervisor_test, 1),
+        ]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_eq!(
+            report.tasks[0].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 0,
+                detail: 1
+            })
+        );
+        assert_success(report.tasks[2]);
+        assert_eq!(
+            report.tasks[1].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 7,
+                detail: crate::task::MmioRegion::UART.start
+            })
+        );
+    }
+
+    #[test_case]
+    fn uart_direct_kernel_syscall_is_retired() {
+        let report =
+            crate::scheduler::run(&[ipc_spec(crate::user_uart::user_retired_write_syscall, 1)]);
+        assert_eq!(
+            report.tasks[0].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: usize::MAX,
+                detail: 1
+            })
+        );
+    }
+
+    #[test_case]
+    fn uart_mmio_is_not_executable() {
+        let mut spec = ipc_spec(crate::user_uart::user_execute_uart, 1);
+        spec.mmio = Some(crate::task::MmioRegion::UART);
+        let report = crate::scheduler::run(&[spec]);
+        assert_eq!(
+            report.tasks[0].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 1,
+                detail: crate::task::MmioRegion::UART.start
+            })
+        );
+    }
+
+    #[test_case]
+    fn uart_irq_notifies_owner_and_rejects_nonowner() {
+        let mut driver = ipc_spec(crate::user_uart::uart_irq_driver_test, 9);
+        driver.mmio = Some(crate::task::MmioRegion::UART);
+        driver.owned_irq = Some(crate::plic::UART_IRQ);
+        crate::timer::inject_uart_on_next_tick(b'R');
+        let report = crate::scheduler::run(&[
+            driver,
+            ipc_spec(crate::user_uart::uart_irq_nonowner_test, 1),
+        ]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
+        assert_eq!(report.tasks[0].unwrap().pending_notifications, 0);
+        assert!(!report.tasks[0].unwrap().irq_in_flight);
+        assert_eq!(report.tasks[0].unwrap().irq_claim_count, 2);
+        assert!(report.trace().iter().any(|event| {
+            event.from == 0
+                && event.to == 1
+                && event.reason == crate::scheduler::SwitchReason::Block
+        }));
+    }
+
+    #[test_case]
+    fn uart_irq_preempts_lower_priority_user_task() {
+        let mut driver = ipc_spec(crate::user_uart::uart_irq_driver_test, 9);
+        driver.mmio = Some(crate::task::MmioRegion::UART);
+        driver.owned_irq = Some(crate::plic::UART_IRQ);
+        crate::timer::inject_uart_on_next_tick(b'R');
+        let report = crate::scheduler::run(&[
+            driver,
+            ipc_spec(crate::user_uart::uart_irq_nonowner_busy_test, 1),
+        ]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
+        assert_eq!(report.tasks[0].unwrap().irq_claim_count, 2);
+        assert!(
+            report.trace().contains(&crate::scheduler::TraceEvent {
+                from: 1,
+                to: 0,
+                reason: crate::scheduler::SwitchReason::Wake,
+            }),
+            "trace: {:?}",
+            report.trace()
+        );
+    }
+
+    #[test_case]
+    fn combined_receive_wakes_for_irq_despite_sender_filter() {
+        let mut driver = ipc_spec(crate::user_uart::uart_filtered_irq_test, 9);
+        driver.mmio = Some(crate::task::MmioRegion::UART);
+        driver.owned_irq = Some(crate::plic::UART_IRQ);
+        crate::timer::inject_uart_when_reader_waits(b'R');
+        let report = crate::scheduler::run(&[
+            driver,
+            ipc_spec(crate::user_ipc_tests::ipc_send_zero, 5),
+            ipc_spec(crate::user_uart::uart_irq_nonowner_test, 1),
+        ]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        for task in report.tasks.into_iter().take(3) {
+            assert_success(task);
+        }
+        assert!(report.trace().contains(&crate::scheduler::TraceEvent {
+            from: 1,
+            to: 2,
+            reason: crate::scheduler::SwitchReason::Block,
+        }));
+    }
+
+    fn set_uart_loopback(enabled: bool) {
+        // SAFETY: QEMU virt maps MCR as a byte-wide UART register. Tests call
+        // this in M-mode before starting or after returning from the scheduler.
+        unsafe {
+            core::ptr::write_volatile(
+                (crate::task::MmioRegion::UART.start + 4) as *mut u8,
+                if enabled { 16 } else { 0 },
+            )
+        };
+    }
+
+    #[test_case]
+    fn uart_server_handles_rx_while_waiting_for_ipc() {
+        set_uart_loopback(true);
+        crate::timer::inject_uart_when_reader_waits(b'R');
+        let report =
+            crate::scheduler::run(&uart_specs(crate::user_uart::uart_rx_server_client_test));
+        set_uart_loopback(false);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
+        assert!(!report.tasks[0].unwrap().irq_in_flight);
+        assert_eq!(report.tasks[0].unwrap().irq_claim_count, 1);
+        assert!(report.trace().contains(&crate::scheduler::TraceEvent {
+            from: 0,
+            to: 1,
+            reason: crate::scheduler::SwitchReason::Block,
+        }));
+    }
+
+    #[test_case]
+    fn uart_server_buffers_rx_fifo_and_wraps() {
+        set_uart_loopback(true);
+        let report = crate::scheduler::run(&uart_specs(crate::user_uart::uart_ring_client_test));
+        set_uart_loopback(false);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_eq!(
+            report.tasks[0].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 0,
+                detail: 96,
+            })
+        );
+        assert_success(report.tasks[1]);
+        assert_eq!(report.tasks[0].unwrap().irq_claim_count, 96);
+    }
+
+    #[test_case]
+    fn uart_server_accepts_packed_tx_and_rejects_bad_lengths() {
+        let report = crate::scheduler::run(&uart_specs(crate::user_uart::uart_packed_client_test));
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_eq!(
+            report.tasks[0].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 0,
+                detail: core::mem::size_of::<usize>(),
+            })
+        );
+        assert_success(report.tasks[1]);
+    }
+
+    #[test_case]
+    fn uart_server_reports_overflow_and_preserves_buffered_bytes() {
+        set_uart_loopback(true);
+        let report =
+            crate::scheduler::run(&uart_specs(crate::user_uart::uart_overflow_client_test));
+        set_uart_loopback(false);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_eq!(
+            report.tasks[0].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 0,
+                detail: 65,
+            })
+        );
+        assert_success(report.tasks[1]);
+    }
+
+    #[test_case]
+    fn uart_server_services_tx_with_a_pending_reader() {
+        set_uart_loopback(true);
+        let specs = uart_specs(crate::user_uart::uart_interleaved_reader_test);
+        let report = crate::scheduler::run(&[
+            specs[0],
+            ipc_spec(crate::user_uart::uart_interleaved_stop_reader_test, 5),
+            ipc_spec(crate::user_uart::uart_interleaved_writer_test, 1),
+        ]);
+        set_uart_loopback(false);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_eq!(
+            report.tasks[0].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 0,
+                detail: 1,
+            })
+        );
+        assert_success(report.tasks[1]);
+        assert_success(report.tasks[2]);
+        assert_eq!(report.tasks[0].unwrap().irq_claim_count, 1);
+    }
+
+    #[test_case]
+    fn uart_server_serves_waiting_readers_in_arrival_order() {
+        set_uart_loopback(true);
+        let specs = uart_specs(crate::user_uart::uart_second_reader_test);
+        let report = crate::scheduler::run(&[
+            specs[0],
+            ipc_spec(crate::user_uart::uart_second_reader_test, 5),
+            ipc_spec(crate::user_uart::uart_interleaved_reader_test, 6),
+            ipc_spec(crate::user_uart::uart_two_bytes_writer_test, 1),
+        ]);
+        set_uart_loopback(false);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_eq!(
+            report.tasks[0].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 0,
+                detail: 2,
+            })
+        );
+        for task in report.tasks.into_iter().skip(1) {
+            assert_success(task);
+        }
+    }
+}
