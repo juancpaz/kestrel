@@ -10,6 +10,7 @@ pub const SYS_ACK_IRQ: usize = 7;
 pub const SYS_RECV_OR_NOTIFY: usize = 8;
 pub const SYS_GET_TICKS: usize = 9;
 pub const SYS_SLEEP_MS: usize = 10;
+pub const SYS_TASK_INFO: usize = 11;
 
 xlen_global_asm!(
     r#"
@@ -380,12 +381,86 @@ user_isolation_beta_owner:
     li a7, {sys_exit}
     ecall
     unimp
+
+    .global user_task_info_valid
+user_task_info_valid:
+    addi sp, sp, -64
+    li a0, 0
+    addi a1, sp, 1
+    li a7, {sys_task_info}
+    ecall
+    bnez a0, .Linfo_failure
+    lbu t0, 1(sp)
+    bnez t0, .Linfo_failure
+    lbu t0, 9(sp)
+    li t1, 1
+    bne t0, t1, .Linfo_failure
+    lbu t0, 17(sp)
+    bne t0, t1, .Linfo_failure
+    lbu t0, 41(sp)
+    li t1, 2
+    bne t0, t1, .Linfo_failure
+    li a0, 4
+    addi a1, sp, 1
+    li a7, {sys_task_info}
+    ecall
+    li t0, -1
+    bne a0, t0, .Linfo_failure
+    li a0, 3
+    li a7, {sys_task_info}
+    ecall
+    li t0, -5
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    j .Linfo_exit
+
+    .global user_task_info_denied
+user_task_info_denied:
+    li a0, -1
+    li a1, -1
+    li a7, {sys_task_info}
+    ecall
+    li t0, -6
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    j .Linfo_exit
+
+    .global user_task_info_invalid_address
+user_task_info_invalid_address:
+    li a0, 0
+    li a1, -1
+    li a7, {sys_task_info}
+    ecall
+    j .Linfo_failure
+
+    .global user_task_info_kernel_address
+user_task_info_kernel_address:
+    li a0, 0
+    li a1, 0x80000000
+    li a7, {sys_task_info}
+    ecall
+    j .Linfo_failure
+
+    .global user_task_info_crossing_boundary
+user_task_info_crossing_boundary:
+    li a0, 0
+    addi a1, sp, -8
+    li a7, {sys_task_info}
+    ecall
+    j .Linfo_failure
+.Linfo_failure:
+    li a0, 1
+.Linfo_exit:
+    li a7, {sys_exit}
+    ecall
+    unimp
     .option pop
 "#,
     sys_exit = const SYS_EXIT,
     sys_yield = const SYS_YIELD,
     sys_get_ticks = const SYS_GET_TICKS,
     sys_sleep_ms = const SYS_SLEEP_MS,
+    sys_task_info = const SYS_TASK_INFO,
     uart_base = const crate::task::MmioRegion::UART.start,
     task_stack_offset = const crate::pmp::TASK_MEMORY_SIZE - 16,
 );
@@ -443,6 +518,16 @@ extern "C" {
     pub fn user_isolation_alpha_write();
     #[cfg(test)]
     pub fn user_isolation_beta_owner();
+    #[cfg(test)]
+    pub fn user_task_info_valid();
+    #[cfg(test)]
+    pub fn user_task_info_denied();
+    #[cfg(test)]
+    pub fn user_task_info_invalid_address();
+    #[cfg(test)]
+    pub fn user_task_info_kernel_address();
+    #[cfg(test)]
+    pub fn user_task_info_crossing_boundary();
 }
 
 pub fn run(entry: usize) -> UserResult {

@@ -109,6 +109,8 @@ mod user {
 }
 #[cfg(all(test, not(kani)))]
 mod user_ipc_tests;
+#[cfg(all(not(test), not(kani)))]
+mod user_shell;
 #[cfg(not(kani))]
 mod user_uart;
 
@@ -156,11 +158,6 @@ fn run_demo() -> ! {
     plic::init();
     timer::init();
 
-    while timer::ticks() < 3 {
-        // SAFETY: WFI is executed by the kernel in M-mode with a timer enabled.
-        unsafe { asm!("wfi") };
-    }
-
     pmp::init();
     let result = user::run(user::user_demo as *const () as usize);
     assert_eq!(
@@ -178,34 +175,30 @@ fn run_demo() -> ! {
             mmio: Some(task::MmioRegion::UART),
             owned_irq: Some(plic::UART_IRQ),
             cpu_budget_ticks: None,
+            can_inspect_tasks: false,
         },
         task::TaskSpec {
-            entry: user_uart::client_task as *const () as usize,
+            entry: user_shell::shell_task as *const () as usize,
             priority: 1,
             mmio: None,
             owned_irq: None,
             cpu_budget_ticks: None,
+            can_inspect_tasks: true,
+        },
+        task::TaskSpec {
+            entry: user_shell::fault_task as *const () as usize,
+            priority: 1,
+            mmio: None,
+            owned_irq: None,
+            cpu_budget_ticks: None,
+            can_inspect_tasks: false,
         },
     ]);
-    assert_eq!(report.status, scheduler::RunStatus::Completed);
-    for (id, task) in report
-        .tasks
-        .iter()
-        .enumerate()
-        .filter_map(|(id, t)| t.map(|task| (id, task)))
-    {
-        assert_eq!(task.state, task::TaskState::Terminated);
-        assert_eq!(
-            task.result,
-            Some(task::TaskResult {
-                cause: 0,
-                detail: if id == 0 { user_uart::MESSAGE.len() } else { 0 }
-            })
-        );
-    }
-
-    println!("Kestrel shutdown");
-    power::shutdown_ok()
+    panic!(
+        "interactive services stopped: {:?}, {} task slots occupied",
+        report.status,
+        report.tasks.iter().flatten().count()
+    )
 }
 
 #[cfg(all(test, not(kani)))]
@@ -391,6 +384,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_sleep_low as *const () as usize,
@@ -398,6 +392,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
         ]);
         let high = report.tasks[0].unwrap();
@@ -430,6 +425,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_sleep_zero_beta as *const () as usize,
@@ -437,6 +433,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
         ]);
         assert_eq!(
@@ -460,6 +457,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: Some(1),
+                can_inspect_tasks: false,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_budget_low as *const () as usize,
@@ -467,6 +465,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
         ]);
         assert_eq!(
@@ -539,6 +538,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
             crate::task::TaskSpec {
                 entry: crate::user::task_beta as *const () as usize,
@@ -546,6 +546,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
         ]);
         use crate::scheduler::{SwitchReason, TraceEvent};
@@ -582,6 +583,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
             crate::task::TaskSpec {
                 entry: crate::user::task_beta as *const () as usize,
@@ -589,6 +591,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
         ]);
         assert_trace(
@@ -612,6 +615,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_preempt_beta as *const () as usize,
@@ -619,6 +623,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
         ]);
         assert!(report.trace().contains(&crate::scheduler::TraceEvent {
@@ -639,6 +644,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_isolation_beta as *const () as usize,
@@ -646,6 +652,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
         ]);
         assert_success(report.tasks[0]);
@@ -671,6 +678,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_isolation_beta_owner as *const () as usize,
@@ -678,6 +686,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
             },
         ]);
         let alpha = report.tasks[0].unwrap();
@@ -700,6 +709,7 @@ mod tests {
             mmio: None,
             owned_irq: None,
             cpu_budget_ticks: None,
+            can_inspect_tasks: false,
         };
         let report = crate::scheduler::run(&[spec; crate::task::MAX_TASKS]);
         for task in report.tasks {
@@ -714,6 +724,43 @@ mod tests {
             mmio: None,
             owned_irq: None,
             cpu_budget_ticks: None,
+            can_inspect_tasks: false,
+        }
+    }
+
+    #[test_case]
+    fn task_info_checks_authorization_slots_and_unaligned_copy() {
+        let denied = crate::scheduler::run(&[ipc_spec(crate::user::user_task_info_denied, 1)]);
+        assert_success(denied.tasks[0]);
+
+        let mut allowed = ipc_spec(crate::user::user_task_info_valid, 1);
+        allowed.can_inspect_tasks = true;
+        let report = crate::scheduler::run(&[allowed]);
+        assert_success(report.tasks[0]);
+    }
+
+    #[test_case]
+    fn task_info_rejects_overflow_and_cross_region_destinations() {
+        for (entry, expected_address) in [
+            (
+                crate::user::user_task_info_invalid_address as unsafe extern "C" fn(),
+                Some(usize::MAX),
+            ),
+            (crate::user::user_task_info_kernel_address, Some(0x80000000)),
+            (crate::user::user_task_info_crossing_boundary, None),
+        ] {
+            let mut spec = ipc_spec(entry, 1);
+            spec.can_inspect_tasks = true;
+            let report = crate::scheduler::run(&[spec]);
+            let task = report.tasks[0].unwrap();
+            let expected = expected_address.unwrap_or(task.memory_end - 8);
+            assert_eq!(
+                task.result,
+                Some(crate::task::TaskResult {
+                    cause: 7,
+                    detail: expected
+                })
+            );
         }
     }
 

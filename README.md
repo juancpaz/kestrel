@@ -29,6 +29,14 @@ The [architecture specifications](specs/architecture.md),
 [safety manual](docs/safety-manual.md) state the implemented contracts,
 evidence and limitations. The project is not certified.
 
+## Interactive shell
+
+`make run` starts `kestrel-sh` on the QEMU console. Enter `help`, `ps`,
+`ticks`, `sleep <ms>`, or `fault`. The fault demonstration is one-shot and
+terminates an isolated task; the shell remains available. Tick values are
+hexadecimal; the `ps` counter records scheduler quanta, not precise CPU time.
+Use QEMU's `Ctrl-A`, then `X`, to exit.
+
 ## Verification
 
 Install Rust via rustup, QEMU's RISC-V system emulators, GNU Make, Python 3 and
@@ -38,7 +46,7 @@ manages its own verification toolchain.
 
 | Command | Purpose |
 |---|---|
-| `make test` | Run the RV64 custom integration suite in QEMU, with a three-second emulator timeout. |
+| `make test` | Run the RV64 custom integration suite and interactive UART shell test in QEMU, with three-second emulator timeouts. |
 | `make run` | Run the RV64 demonstration in QEMU. For automated use, run `timeout 3s make run`. |
 | `make check-rv32` | Compile for RV32; this is not an RV32 execution test. |
 | `make lint` | Run Clippy on both targets, including test builds, with warnings denied. |

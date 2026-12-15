@@ -382,6 +382,57 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
+fn valid_snapshot_destination(start: usize, end: usize, address: usize) -> bool {
+    address >= start
+        && address
+            .checked_add(core::mem::size_of::<crate::task::TaskSnapshot>())
+            .is_some_and(|last| last <= end)
+}
+
+#[cfg(not(kani))]
+pub fn task_info(frame: &mut TrapFrame) -> bool {
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        let caller = state.tasks[current].as_ref().expect("missing running task");
+        if !caller.can_inspect_tasks {
+            frame.registers[10] = crate::ipc::DENIED;
+            return true;
+        }
+        let slot = frame.registers[10];
+        if slot >= MAX_TASKS {
+            frame.registers[10] = crate::ipc::INVALID;
+            return true;
+        }
+        let Some(task) = state.tasks[slot].as_ref() else {
+            frame.registers[10] = crate::ipc::NOT_FOUND;
+            return true;
+        };
+        let address = frame.registers[11];
+        if !valid_snapshot_destination(caller.memory_start, caller.memory_end, address) {
+            return false;
+        }
+        let snapshot = crate::task::TaskSnapshot {
+            id: task.id as u64,
+            state: match task.state {
+                TaskState::Ready => 0,
+                TaskState::Running => 1,
+                TaskState::Blocked => 2,
+                TaskState::Terminated => 3,
+            },
+            priority: u64::from(task.priority),
+            ticks_used: task.ticks_used,
+            wake_deadline_ticks: task.wake_deadline_ticks.unwrap_or(0),
+            pmp_region_count: 2 + u64::from(task.mmio.is_some()),
+        };
+        // SAFETY: The checked range lies entirely in the current task's
+        // linker-reserved RAM, disjoint from kernel state; interrupts are
+        // disabled and write_unaligned permits any byte address.
+        unsafe { (address as *mut crate::task::TaskSnapshot).write_unaligned(snapshot) };
+        frame.registers[10] = crate::ipc::OK;
+        true
+    })
+}
+
 pub fn sleep_ms(frame: &mut TrapFrame, mepc: usize) {
     with_state(|state| {
         let current = state.current.expect("no running task");
@@ -418,6 +469,7 @@ pub fn handle_timer(frame: &mut TrapFrame, mepc: usize) {
             let task = state.tasks[current].as_mut().expect("missing running task");
             assert_eq!(task.state, TaskState::Running);
             task.ticks_used_in_quantum = task.ticks_used_in_quantum.saturating_add(1);
+            task.ticks_used = task.ticks_used.saturating_add(1);
             let budget_exhausted = task
                 .cpu_budget_ticks
                 .is_some_and(|budget| task.ticks_used_in_quantum >= budget);
@@ -648,6 +700,7 @@ mod tests {
             mmio: None,
             owned_irq: None,
             cpu_budget_ticks: None,
+            can_inspect_tasks: false,
         };
         let mut tasks = [None; MAX_TASKS];
         for (id, slot) in tasks.iter_mut().enumerate().take(3) {
@@ -747,6 +800,7 @@ mod tests {
             mmio: None,
             owned_irq: Some(crate::plic::UART_IRQ),
             cpu_budget_ticks: None,
+            can_inspect_tasks: false,
         };
         let mut task = Task::new(0, spec);
         let mut frame = TrapFrame { registers: [0; 32] };
@@ -781,6 +835,7 @@ mod tests {
             mmio: None,
             owned_irq: None,
             cpu_budget_ticks: None,
+            can_inspect_tasks: false,
         };
         for id in 0..MAX_TASKS {
             scheduler.tasks[id] = Some(Task::new(id, spec));
@@ -805,6 +860,23 @@ mod tests {
 mod verification {
     use super::*;
 
+    #[kani::proof]
+    fn snapshot_destination_stays_within_private_region() {
+        let start: usize = kani::any();
+        let end: usize = kani::any();
+        let address: usize = kani::any();
+        kani::assume(start <= end);
+        let length = core::mem::size_of::<crate::task::TaskSnapshot>();
+        if valid_snapshot_destination(start, end, address) {
+            assert!(end - start >= length);
+            assert!(address - start <= end - start - length);
+        }
+        assert_eq!(
+            valid_snapshot_destination(start, end, start),
+            end - start >= length
+        );
+    }
+
     fn task(
         id: usize,
         state: TaskState,
@@ -827,7 +899,9 @@ mod verification {
             waiting,
             wake_deadline_ticks,
             cpu_budget_ticks: None,
+            can_inspect_tasks: false,
             ticks_used_in_quantum,
+            ticks_used: 0,
             pending_notifications: 0,
             owned_irq: None,
             irq_in_flight: false,

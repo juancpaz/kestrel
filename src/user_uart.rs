@@ -9,6 +9,7 @@ use core::arch::global_asm;
 pub const CMD_UART_WRITE: usize = 1;
 pub const CMD_UART_READ: usize = 2;
 const CMD_UART_STOP: usize = 3;
+#[cfg(test)]
 pub const MESSAGE: &[u8] = b"Kestrel online\n";
 
 global_asm!(
@@ -665,6 +666,7 @@ uart_probe_supervisor_test:
 
 extern "C" {
     pub fn uart_server_task();
+    #[cfg(test)]
     pub fn client_task();
     #[cfg(test)]
     pub fn client_uart_probe();

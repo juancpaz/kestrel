@@ -7,7 +7,8 @@ stated aspect, not necessarily every sentence in the associated passage.
 Unlisted coverage is a gap, not evidence of failure or certification.
 
 QEMU tests are the named `#[test_case]` functions in `src/main.rs` (`tests`)
-or `src/scheduler.rs` (`scheduler::tests`), executed by `make test` on RV64.
+or `src/scheduler.rs` (`scheduler::tests`), plus the interactive UART test in
+`scripts/test_shell.py`, executed by `make test` on RV64.
 Kani harnesses are `#[kani::proof]` functions executed by `make verify` on the
 host model with mocked hardware. Kani uses bounded model checking; its checks
 apply only to the harness inputs, assumptions, loop bounds and modeled code.
@@ -33,6 +34,9 @@ Neither Kani nor QEMU establishes behavior on all physical implementations.
 | [REQ-SYS-001](syscalls.md#system-call-abi) | `trap::trap_handler`, `scheduler::handle_ipc`, `scheduler::sleep_ms` | `tests::user_syscalls_exit_cleanly`, `tests::ipc_receiver_blocks_before_sender`, `tests::scheduler_sleep_zero_yields_without_blocking` | No complete ABI proof; other rows describe partial model checks. |
 | [REQ-SYS-002](syscalls.md#error-values-in-a0) | `ipc::peer_error`, `ipc::receive_or_notify`, `trap::trap_handler` | `tests::ipc_rejects_invalid_peers`, `tests::ipc_rejects_already_terminated_peers` | `ipc::peer_terminated::verification::terminating_peer_wakes_all_exclusive_ipc_waiters_with_peer_gone` covers peer termination only. |
 | [REQ-SYS-003](syscalls.md#error-values-in-a0) | `trap::trap_handler`, `trap::terminate_user_task` | `tests::user_errors_do_not_terminate_kernel`, `tests::uart_direct_kernel_syscall_is_retired` | None for exception dispatch. |
+| [REQ-SYS-004](syscalls.md#task-introspection) | `scheduler::{task_info, valid_snapshot_destination}`, `trap::trap_handler` | `tests::task_info_checks_authorization_slots_and_unaligned_copy`, `tests::task_info_rejects_overflow_and_cross_region_destinations` | `scheduler::verification::snapshot_destination_stays_within_private_region` checks the arithmetic, not authorization or the actual memory copy. |
+| [REQ-SHELL-001](architecture.md#execution-and-privilege) | `user_shell::shell_task` | `scripts/test_shell.py` exercises QEMU UART through `make test`. | None for user assembly or UART hardware. |
+| [REQ-SHELL-002](architecture.md#execution-and-privilege) | `user_shell::fault_task`, `trap::trap_handler` | `scripts/test_shell.py` verifies the access fault, terminated state and subsequent shell command in QEMU. | None for PMP hardware, traps or user assembly. |
 | [REQ-TIME-001](architecture.md#deterministic-time-and-cpu-budgets) | `trap::trap_handler`, `timer::time`, `platform::qemu_virt::read_counter` | `tests::clint_time_advances`, `tests::scheduler_sleep_wakes_at_deadline_and_restores_priority` | None for hardware monotonicity or the syscall ABI. |
 | [REQ-TIME-002](architecture.md#deterministic-time-and-cpu-budgets) | `scheduler::handle_timer`, `scheduler::Scheduler::wake_expired` | `tests::scheduler_cpu_budget_allows_lower_priority_task_to_progress` | None for budget enforcement. |
 | [REQ-TIME-003](scheduler-ipc.md#selection-and-liveness) | `scheduler::sleep_deadline`, `scheduler::sleep_ms`, `scheduler::Scheduler::program_next_timer` | `tests::scheduler_sleep_wakes_at_deadline_and_restores_priority`, `tests::scheduler_sleep_zero_yields_without_blocking` | `scheduler::verification::expired_timer_wakes_ready_tasks_and_preserves_priority_without_overflow` checks modeled expiry and selection, not the physical timer. |

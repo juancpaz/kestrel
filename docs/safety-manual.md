@@ -51,7 +51,7 @@ operation belongs in the TCB:
 | `platform::qemu_virt::{read_counter, shutdown}` and `QemuVirt` HAL methods | Volatile accesses use the QEMU `virt` register map, correct widths and alignment; CSRs and WFI run in M-mode. RV32 counter and comparator operations require the documented split-register protocol. |
 | `pmp::{write_config, read_config, sync_pmp, init, activate, assert_configured}` | M-mode PMP CSR and fence operations depend on valid linker bounds, checked encodings, the QEMU CPU's PMP implementation and ordered context switching. |
 | `task::Task::new` | Zeroes the validated linker-reserved private task slot before U-mode execution. |
-| `scheduler::{Scheduler::switch, InterruptGuard::new, InterruptGuard::drop, with_state, run}` | WFI and CSRs require M-mode. The `UnsafeCell` requires hart-0-only execution, disabled interrupts and non-reentrant mutable access; entering U-mode requires the validated context and active PMP/traps. `SharedScheduler`'s unsafe `Sync` implementation depends on the same invariant. |
+| `scheduler::{Scheduler::switch, InterruptGuard::new, InterruptGuard::drop, with_state, run, task_info}` | WFI and CSRs require M-mode. The `UnsafeCell` requires hart-0-only execution, disabled interrupts and non-reentrant mutable access; entering U-mode requires the validated context and active PMP/traps. `task_info` writes only after checking the entire destination against the caller's private RAM, and handles unaligned destinations. `SharedScheduler`'s unsafe `Sync` implementation depends on the same invariant. |
 | `timer::{init, start_scheduler_timer, restore_timer, arm_test_interrupt, disarm_test_interrupt, handle_interrupt}` | M-mode timer CSR operations and test-only byte-wide UART accesses rely on configured traps and QEMU `virt` MMIO. |
 | `trap::{init, assert_ready, finish_user_task, trap_handler}` | M-mode CSR operations depend on the trusted trap-frame layout, vector, return assembly, valid saved context and four-byte `ecall`. |
 | `user::{run, run_context, enter_user_mode}` | Zeroing and context entry require validated linker regions and entry addresses, configured PMP and trap state, and the trusted kernel return frame. |
@@ -60,9 +60,9 @@ operation belongs in the TCB:
 caller obligations; the Kani-only substitute for `run_context` does not execute
 hardware. `unsafe extern` declarations denote external assembly entry points;
 their safety is established by the actual call sites, not by their types alone.
-`global_asm!` in `boot`, `arch`, `trap`, `user`, `user_ipc_tests`, and
-`user_uart` is also trusted even though it does not appear as a Rust `unsafe`
-block. Assembly correctness, stack alignment, privilege transitions, hardware
+`global_asm!` in `boot`, `arch`, `trap`, `user`, `user_ipc_tests`,
+`user_uart`, and `user_shell` is also trusted even though it does not appear
+as a Rust `unsafe` block. Assembly correctness, stack alignment, privilege transitions, hardware
 memory ordering and the absence of re-entrant scheduler accesses require
 independent review and target-specific evidence.
 
@@ -84,7 +84,7 @@ where each warning was observed. If either phase reports unsupported
 constructs, diagnostic output must identify their core panic locations, and
 every reported unsupported codegen location and foreign symbol is checked.
 Missing or unexpected diagnostic evidence fails the audit. This separate
-diagnostic compilation does not replace or alter `make verify`'s six proofs.
+diagnostic compilation does not replace or alter the `make verify` proofs.
 The location check is not a complete transitive call-graph proof.
 
 Kani fails verification if an unsupported construct is reachable within a

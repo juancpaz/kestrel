@@ -99,6 +99,7 @@ pub fn restore_timer(saved: SavedTimer) {
     }
 }
 
+#[cfg(test)]
 pub fn ticks() -> usize {
     TICKS.load(Ordering::Acquire)
 }
@@ -138,7 +139,7 @@ pub fn handle_interrupt() {
         schedule_after(Platform::timer_freq_hz() / 2);
     }
     let next = TICKS.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-    if next <= 3 {
+    if next <= 3 && !crate::scheduler::active() {
         #[cfg(test)]
         // SAFETY: MCR is a byte-wide NS16550A register mapped by QEMU virt.
         if unsafe { read_volatile((Platform::UART_BASE + 4) as *const u8) } & 16 != 0 {

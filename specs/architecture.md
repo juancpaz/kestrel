@@ -19,10 +19,25 @@ them. User code is linked into the image; there is no process loader or
 user-facing task-creation syscall. Trap entry saves the general registers on a
 trusted kernel stack and restores the selected user context before `mret`.
 
-The normal boot demonstrates an IRQ-owning UART server and a client in U-mode.
-The client sends output requests over IPC, requests server termination, and
-exits. The kernel checks the resulting task reports and powers off QEMU.
-Kernel diagnostic output still uses the platform's polling console.
+The normal boot starts the IRQ-owning UART server, an interactive shell and a
+fault demonstration task in U-mode. The shell has the task-inspection
+capability but no MMIO grant; it uses synchronous IPC for UART input and
+output. The server and shell continue waiting for input rather than shutting
+down after the banner. Kernel diagnostic output still uses the platform's
+polling console.
+
+**REQ-SHELL-001.** `kestrel-sh` displays `kestrel> `, accepts bounded lines
+without heap allocation, echoes input and supports backspace, carriage return
+and line feed. `help`, `ps`, `ticks`, `sleep <ms>` and `fault` are built in.
+`ps` uses only `SYS_TASK_INFO`; `ticks` and `sleep` use the time syscalls.
+Malformed or overflowing sleep arguments are rejected without sleeping.
+
+**REQ-SHELL-002.** `fault` activates a preconfigured isolated task by IPC.
+That task attempts a store outside its PMP region and is terminated by the
+kernel on the resulting access fault. The shell remains operational and
+reports its terminated state via introspection. The demonstration is one-shot:
+the existing scheduler does not restart terminated task slots, and subsequent
+`fault` commands report that the demonstration has already terminated.
 
 ## Platform boundary
 

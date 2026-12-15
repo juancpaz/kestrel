@@ -10,6 +10,8 @@ task also carries an optional `cpu_budget_ticks: u32`, a
 `ticks_used_in_quantum: u32` counter, and an optional absolute
 `wake_deadline_ticks: u64`.
 IRQ owners must be unique and their IRQs must fit the notification word.
+Each task also records a saturating `u64` count of scheduler quantum
+expirations while it is running; this is not precise elapsed CPU time.
 
 | From | To | Trigger |
 |---|---|---|

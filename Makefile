@@ -13,8 +13,9 @@ run: build
 debug: build
 	$(QEMU) $(QEMU_FLAGS) -S -s
 
-test:
+test: build
 	CARGO_TARGET_RISCV64GC_UNKNOWN_NONE_ELF_RUNNER="timeout 3s $(QEMU) -machine virt -bios none -nographic -kernel" cargo test </dev/null
+	python3 scripts/test_shell.py
 
 check-rv32:
 	cargo build --target riscv32imac-unknown-none-elf

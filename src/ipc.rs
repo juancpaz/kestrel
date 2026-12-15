@@ -15,6 +15,8 @@ pub const PEER_GONE: usize = usize::MAX - 1;
 pub const UNAVAILABLE: usize = usize::MAX - 2;
 pub const NOTIFICATION: usize = usize::MAX;
 pub const COMBINED_INVALID: usize = usize::MAX - 3;
+pub const NOT_FOUND: usize = usize::MAX - 4;
+pub const DENIED: usize = usize::MAX - 5;
 pub const OK: usize = 0;
 
 pub enum Action {
@@ -213,7 +215,9 @@ pub fn peer_terminated(tasks: &mut [Option<Task>; MAX_TASKS], exited: usize) {
                 waiting,
                 wake_deadline_ticks: None,
                 cpu_budget_ticks: None,
+                can_inspect_tasks: false,
                 ticks_used_in_quantum: 0,
+                ticks_used: 0,
                 pending_notifications: 0,
                 owned_irq: None,
                 irq_in_flight: false,

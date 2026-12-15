@@ -50,6 +50,17 @@ pub struct TaskResult {
     pub detail: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct TaskSnapshot {
+    pub id: u64,
+    pub state: u64,
+    pub priority: u64,
+    pub ticks_used: u64,
+    pub wake_deadline_ticks: u64,
+    pub pmp_region_count: u64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Task {
     pub id: usize,
@@ -62,7 +73,9 @@ pub struct Task {
     pub waiting: Option<Wait>,
     pub wake_deadline_ticks: Option<u64>,
     pub cpu_budget_ticks: Option<u32>,
+    pub can_inspect_tasks: bool,
     pub ticks_used_in_quantum: u32,
+    pub ticks_used: u64,
     pub pending_notifications: usize,
     pub owned_irq: Option<u32>,
     pub irq_in_flight: bool,
@@ -78,6 +91,7 @@ pub struct TaskSpec {
     pub mmio: Option<MmioRegion>,
     pub owned_irq: Option<u32>,
     pub cpu_budget_ticks: Option<u32>,
+    pub can_inspect_tasks: bool,
 }
 
 #[cfg(not(kani))]
@@ -124,7 +138,9 @@ impl Task {
             waiting: None,
             wake_deadline_ticks: None,
             cpu_budget_ticks: spec.cpu_budget_ticks,
+            can_inspect_tasks: spec.can_inspect_tasks,
             ticks_used_in_quantum: 0,
+            ticks_used: 0,
             pending_notifications: 0,
             owned_irq: spec.owned_irq,
             irq_in_flight: false,
