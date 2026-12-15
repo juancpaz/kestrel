@@ -24,14 +24,20 @@ mod platform {
 
     pub trait PlatformHal {
         const UART_BASE: usize;
+        const UART_SIZE: usize;
     }
 
     impl PlatformHal for Platform {
         const UART_BASE: usize = 0;
+        const UART_SIZE: usize = 8;
     }
 }
 #[cfg(not(kani))]
 mod plic;
+#[cfg(any(not(feature = "platform-rp2350"), kani))]
+mod pmp;
+#[cfg(all(feature = "platform-rp2350", not(kani)))]
+#[path = "pmp_rp2350.rs"]
 mod pmp;
 #[cfg(not(kani))]
 pub mod power;

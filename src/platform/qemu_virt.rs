@@ -49,6 +49,7 @@ fn shutdown(value: u32) -> ! {
 impl PlatformHal for QemuVirt {
     const UART_BASE: usize = UART_BASE;
     const UART_IRQ: u32 = 10;
+    const UART_SIZE: usize = 8;
 
     fn early_init() {
         // SAFETY: QEMU virt exposes these byte-wide NS16550A registers in M-mode.

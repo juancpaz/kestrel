@@ -9,7 +9,7 @@ context and `mepc`, optional MMIO and IRQ ownership, and one wait reason. A
 task also carries an optional `cpu_budget_ticks: u32`, a
 `ticks_used_in_quantum: u32` counter, and an optional absolute
 `wake_deadline_ticks: u64`.
-IRQ owners must be unique and their IRQs must fit the notification word.
+IRQ owners must be unique and their IRQs must fit the 64-bit notification mask.
 Each task also records a saturating `u64` count of scheduler quantum
 expirations while it is running; this is not precise elapsed CPU time.
 
@@ -108,7 +108,7 @@ notification or combined waiters, and the selected event and registers follow
 [the ABI](syscalls.md). Notifications are bits, not a counted event queue.
 
 **REQ-IPC-005.** The U-mode UART server waits with `SYS_RECV_OR_NOTIFY`, drains RX into a
-64-byte circular buffer, acknowledges IRQ 10, and serves readers in FIFO
+64-byte circular buffer, acknowledges the platform's UART IRQ, and serves readers in FIFO
 order. Its 4-slot reader FIFO stores local sender capability handles. WRITE and READ are IPC
 commands 1 and 2; command 3 stops the server only when no readers are pending.
 Replies use `a1` as status (0 success, `usize::MAX` invalid request, or

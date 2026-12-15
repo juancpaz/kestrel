@@ -12,9 +12,9 @@ meaning. IPC copies `a1..a4` verbatim. `ANY = usize::MAX`; in examples below
 | 3 | `SYS_YIELD` | None | With an active scheduler, makes the task ready and selects again by priority and round-robin; `a0` is not set by the syscall. Without an active scheduler it simply returns. |
 | 4 | `SYS_SEND` | `a0`: destination capability; `a1..a4`: payload | Requires `SEND`; returns zero after a matching receiver accepts the message, or blocks until acceptance or peer termination. |
 | 5 | `SYS_RECV` | `a0`: sender capability or `ANY` | Requires `RECV` for the sender. Returns a caller-local sender capability handle in `a0`, payload in `a1..a4`, or blocks. `ANY` accepts only senders for which the caller has `RECV`; without any live authorized peer it returns `PEER_GONE`. |
-| 6 | `SYS_WAIT_NOTIFY` | `a0`: IRQ capability | Requires `IRQ_CLAIM` for the caller's owned IRQ; returns and clears a pending mask or blocks. |
+| 6 | `SYS_WAIT_NOTIFY` | `a0`: IRQ capability | Requires `IRQ_CLAIM` for the caller's owned IRQ; returns and clears a pending 64-bit mask or blocks. On RV32 `a0` is the low half and `a1` the high half; on RV64 `a0` is the whole mask. |
 | 7 | `SYS_ACK_IRQ` | `a0`: IRQ capability | Requires `IRQ_CLAIM`; returns zero and completes the claim only when the caller owns that IRQ and it is in flight. |
-| 8 | `SYS_RECV_OR_NOTIFY` | `a0`: sender capability or `ANY`; `a1`: IRQ capability | Validates the IRQ capability and ownership and any specified sender capability first. A pending notification then takes precedence (`a0 = MAX`, `a1 = mask`); otherwise receives from an authorized sender or waits for either event. |
+| 8 | `SYS_RECV_OR_NOTIFY` | `a0`: sender capability or `ANY`; `a1`: IRQ capability | Validates the IRQ capability and ownership and any specified sender capability first. A pending notification then takes precedence (`a0 = MAX`, `a1 = mask` on RV64; on RV32 `a1` and `a2` hold the low and high halves); otherwise receives from an authorized sender or waits for either event. |
 | 9 | `SYS_GET_TICKS` | None | Returns the platform's monotonic `timer_now_ticks()` counter. RV64 returns all 64 bits in `a0`; RV32 returns the low 32 bits in `a0` and high 32 bits in `a1`. This syscall does not require an active scheduler. |
 | 10 | `SYS_SLEEP_MS` | `a0`: duration in milliseconds | With an active scheduler, `a0 = 0` yields without blocking; a positive duration blocks until its timer deadline and then returns `a0 = 0`. An unrepresentable duration or deadline returns `INVALID` without blocking. Without an active scheduler it returns `UNAVAILABLE`. |
 | 11 | `SYS_TASK_INFO` | `a0`: task slot; `a1`: writable output address; `a2`: SysInfo capability | Requires `SYSINFO` and copies the fixed `TaskSnapshot` described below. |
@@ -45,7 +45,7 @@ the authorized sender is a live peer.
 | `MAX - 6` | `ERR_INVALID_CAP` | The handle is out of range, empty, or references the wrong object type. |
 
 For `SYS_RECV_OR_NOTIFY`, `MAX` is the notification discriminator, not
-`INVALID`; the mask is in `a1`. For this combined syscall, an invalid endpoint
+`INVALID`; the mask is in `a1` (and `a2` for the RV32 high half). For this combined syscall, an invalid endpoint
 or IRQ ownership uses `MAX - 3` to keep the notification discriminator
 unambiguous; invalid capabilities still return `ERR_INVALID_CAP`. Error
 returns do not define payload registers.

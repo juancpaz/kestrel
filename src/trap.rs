@@ -276,10 +276,17 @@ extern "C" fn trap_handler(frame: &mut TrapFrame) {
             }
         }
     } else if from_user && matches!(mcause, 1 | 5 | 7) {
+        #[cfg(not(feature = "platform-rp2350"))]
         crate::println!(
             "Security violation: user access fault {}, address {:#x}",
             mcause,
             mtval
+        );
+        #[cfg(feature = "platform-rp2350")]
+        crate::println!(
+            "Security violation: user access fault {}, mepc={:#x}; fault address unavailable",
+            mcause,
+            mepc
         );
         terminate_user_task(frame, mepc, mcause, mtval);
     } else if from_user {

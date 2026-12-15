@@ -280,15 +280,23 @@ impl Scheduler {
         {
             task.irq_claim_count += 1;
         }
-        task.pending_notifications |= 1usize << irq;
+        task.pending_notifications |= 1u64 << irq;
         if task.state == TaskState::Blocked {
             match task.waiting {
                 Some(Wait::Notify) => {
-                    task.context.registers[10] = task.pending_notifications;
+                    crate::ipc::write_notification(
+                        &mut task.context.registers,
+                        10,
+                        task.pending_notifications,
+                    );
                 }
                 Some(Wait::ReceiveOrNotify { .. }) => {
                     task.context.registers[10] = crate::ipc::NOTIFICATION;
-                    task.context.registers[11] = task.pending_notifications;
+                    crate::ipc::write_notification(
+                        &mut task.context.registers,
+                        11,
+                        task.pending_notifications,
+                    );
                 }
                 _ => return None,
             }
@@ -503,7 +511,7 @@ pub fn run(specs: &[TaskSpec]) -> Report {
         );
         if let Some(irq) = spec.owned_irq {
             assert!(
-                (1..usize::BITS).contains(&irq),
+                (1..64).contains(&irq),
                 "IRQ cannot fit in notification mask"
             );
             assert!(
@@ -772,6 +780,15 @@ pub fn handle_external(frame: &mut TrapFrame, mepc: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_case]
+    fn notification_preserves_irq_above_native_rv32_word() {
+        let mut registers = [0; 32];
+        crate::ipc::write_notification(&mut registers, 10, (1u64 << 33) | 4);
+        assert_eq!(registers[10], ((1u64 << 33) | 4) as usize);
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(registers[11], 2);
+    }
 
     #[test_case]
     fn grant_wakes_newly_authorized_blocked_rendezvous() {

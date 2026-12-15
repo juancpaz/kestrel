@@ -3,6 +3,11 @@ name = "kestrel"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = ["platform-qemu"]
+platform-qemu = []
+platform-rp2350 = []
+
 [profile.dev]
 panic = "abort"
 

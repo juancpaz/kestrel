@@ -30,8 +30,13 @@ uart_server_task:
     li s8, 0
     li s10, 0
     li s11, 0
+    .if {rp2350}
+    li t0, 0x50
+    sw t0, 0x38(s0)
+    .else
     li t0, 1
     sb t0, 1(s0)
+    .endif
 .Lserver_wait:
     li a0, -1
     li a1, 4
@@ -63,6 +68,12 @@ uart_server_task:
     mv t3, a2
     mv t4, a3
 .Lserver_write_byte:
+    .if {rp2350}
+    lw t1, 0x18(s0)
+    andi t1, t1, 0x20
+    bnez t1, .Lserver_write_byte
+    sw t3, 0(s0)
+    .else
     lbu t1, 5(s0)
     andi t2, t1, 2
     beqz t2, .Lserver_write_ready
@@ -71,6 +82,7 @@ uart_server_task:
     andi t1, t1, 32
     beqz t1, .Lserver_write_byte
     sb t3, 0(s0)
+    .endif
     srli t3, t3, 8
     addi s1, s1, 1
     addi t4, t4, -1
@@ -106,9 +118,24 @@ uart_server_task:
     j .Lserver_dispatch
 .Lserver_notify:
     li t0, {uart_mask}
+    .if {uart_mask_high}
+    and t0, a2, t0
+    .else
     and t0, a1, t0
+    .endif
     beqz t0, .Lserver_fail
 .Lserver_drain:
+    .if {rp2350}
+    lw t0, 4(s0)
+    andi t0, t0, 8
+    beqz t0, .Lserver_check_data
+    li s11, 1
+    sw zero, 4(s0)
+.Lserver_check_data:
+    lw t0, 0x18(s0)
+    andi t0, t0, 16
+    bnez t0, .Lserver_ack
+    .else
     lbu t0, 5(s0)
     andi t1, t0, 2
     beqz t1, .Lserver_check_data
@@ -116,6 +143,7 @@ uart_server_task:
 .Lserver_check_data:
     andi t0, t0, 1
     beqz t0, .Lserver_ack
+    .endif
     li t0, 64
     beq s4, t0, .Lserver_overflow
     lbu t1, 0(s0)
@@ -130,6 +158,10 @@ uart_server_task:
     li s11, 1
     j .Lserver_drain
 .Lserver_ack:
+    .if {rp2350}
+    li t0, 0x7ff
+    sw t0, 0x44(s0)
+    .endif
     li a0, 4
     li a7, {sys_ack_irq}
     ecall
@@ -179,13 +211,21 @@ uart_server_task:
     ecall
     ret
 .Lserver_exit:
+    .if {rp2350}
+    sw zero, 0x38(s0)
+    .else
     sb zero, 1(s0)
+    .endif
     mv a0, s1
     li a7, {sys_exit}
     ecall
     unimp
 .Lserver_fail:
+    .if {rp2350}
+    sw zero, 0x38(s0)
+    .else
     sb zero, 1(s0)
+    .endif
     li a0, -1
     li a7, {sys_exit}
     ecall
@@ -246,9 +286,11 @@ client_task:
     cmd_read = const CMD_UART_READ,
     cmd_stop = const CMD_UART_STOP,
     uart_base = const Platform::UART_BASE,
-    uart_mask = const 1usize << Platform::UART_IRQ,
+    uart_mask = const (1u64 << (Platform::UART_IRQ % usize::BITS)) as usize,
+    uart_mask_high = const (Platform::UART_IRQ >= usize::BITS) as usize,
     word_bytes = const core::mem::size_of::<usize>(),
     max_caps = const crate::cap::MAX_CAPS_PER_TASK,
+    rp2350 = const cfg!(feature = "platform-rp2350") as usize,
 );
 
 #[cfg(test)]
@@ -661,7 +703,7 @@ uart_probe_supervisor_test:
     cmd_read = const CMD_UART_READ,
     cmd_stop = const CMD_UART_STOP,
     uart_base = const Platform::UART_BASE,
-    uart_mask = const 1usize << Platform::UART_IRQ,
+    uart_mask = const (1u64 << (Platform::UART_IRQ % usize::BITS)) as usize,
     packed_bytes = const 0x4847464544434241u64 as usize,
     word_bytes = const core::mem::size_of::<usize>(),
     invalid_length = const core::mem::size_of::<usize>() + 1,

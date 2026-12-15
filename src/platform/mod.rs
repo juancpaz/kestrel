@@ -1,12 +1,19 @@
 use core::num::NonZeroU8;
 
+#[cfg(feature = "platform-qemu")]
 mod qemu_virt;
+#[cfg(feature = "platform-rp2350")]
+mod rp2350;
 
+#[cfg(feature = "platform-qemu")]
 pub use qemu_virt::QemuVirt as Platform;
+#[cfg(feature = "platform-rp2350")]
+pub use rp2350::Rp2350 as Platform;
 
 pub trait PlatformHal {
     const UART_BASE: usize;
     const UART_IRQ: u32;
+    const UART_SIZE: usize;
 
     fn early_init();
     fn debug_putc(byte: u8);

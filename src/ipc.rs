@@ -3,7 +3,7 @@
 //! SYS_WAIT_NOTIFY returns and clears the pending IRQ bit mask, or blocks.
 //! SYS_ACK_IRQ accepts only the caller's claimed, in-flight IRQ.
 //! SYS_RECV_OR_NOTIFY accepts the same sender filter as SYS_RECV, or returns
-//! NOTIFICATION and the pending hardware notification mask in a1.
+//! NOTIFICATION and the pending hardware notification mask in a1 (and a2 on RV32).
 //! Its invalid-sender error is COMBINED_INVALID, distinct from NOTIFICATION.
 
 use crate::task::{Task, TaskState, Wait, MAX_TASKS};
@@ -34,9 +34,17 @@ pub enum Action {
     Block(Wait),
 }
 
+pub fn write_notification(registers: &mut [usize; 32], first: usize, mask: u64) {
+    registers[first] = mask as usize;
+    #[cfg(target_pointer_width = "32")]
+    {
+        registers[first + 1] = (mask >> 32) as usize;
+    }
+}
+
 pub fn wait_notify(task: &mut Task, frame: &mut TrapFrame) -> Action {
     if task.pending_notifications != 0 {
-        frame.registers[10] = task.pending_notifications;
+        write_notification(&mut frame.registers, 10, task.pending_notifications);
         task.pending_notifications = 0;
         Action::Continue { woken: None }
     } else {
@@ -197,7 +205,7 @@ pub fn receive_or_notify(
     }
     if task.pending_notifications != 0 {
         frame.registers[10] = NOTIFICATION;
-        frame.registers[11] = task.pending_notifications;
+        write_notification(&mut frame.registers, 11, task.pending_notifications);
         task.pending_notifications = 0;
         return Action::Continue { woken: None };
     }

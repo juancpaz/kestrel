@@ -33,7 +33,7 @@ pub struct MmioRegion {
 impl MmioRegion {
     pub const UART: Self = Self {
         start: Platform::UART_BASE,
-        size: 8,
+        size: Platform::UART_SIZE,
     };
 }
 
@@ -76,7 +76,7 @@ pub struct Task {
     pub cspace: crate::cap::CSpace,
     pub ticks_used_in_quantum: u32,
     pub ticks_used: u64,
-    pub pending_notifications: usize,
+    pub pending_notifications: u64,
     pub owned_irq: Option<u32>,
     pub irq_in_flight: bool,
     #[cfg(test)]

@@ -73,13 +73,40 @@ or IRQ ownership.
 
 ## Platform boundary
 
+The RP2350 port is build-checked but has not been validated on physical
+hardware. The requirements below are not evidence of board operation.
+
+**REQ-PLAT-001.** Cargo selects exactly one board: the default `platform-qemu`
+or `platform-rp2350`, the latter requiring the RV32 target. The RP2350
+implementation targets the Raspberry Pi Pico 2 Hazard3 core and uses an
+RP2350 RISC-V boot image. QEMU remains the default and its existing behavior
+is unchanged.
+
+**REQ-PLAT-002.** The Pico 2 image is stored in XIP flash at `0x10000000` and
+executes from main SRAM starting at `0x20000000`. Its boot block identifies a
+RISC-V executable; startup initializes the RAM image before running the
+kernel. The UART server uses UART0 PL011 at `0x40070000`. The 64-bit machine
+timer is in the secure SIO at `0xd0000000`. UART0 uses physical interrupt 33;
+notification masks retain physical IRQ numbers. Unsupported interrupt sources
+must be rejected.
+
+**REQ-PLAT-003.** `make build-rp2350` builds an RV32 Pico 2 image and produces
+a UF2 with the RP2350 RISC-V family identifier. `make check-rp2350`, Clippy and
+the audit pipeline must build-check this platform. Compilation and model checking
+are not evidence of physical-board behavior. The RP2350 boot ROM does not
+provide secure boot for RISC-V; the BSP must not claim authenticated boot.
+Hazard3 hardwires `mtval` to zero, so access-fault reports cannot identify the
+faulting address on this board.
+Hardware reference: [RP2350 datasheet](https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf),
+sections 3.8, 3.9 and 5.9.
+
 **REQ-ARCH-002.**
-`src/platform/mod.rs` selects `QemuVirt` as `Platform` and defines the static
-`PlatformHal` interface:
+`src/platform/mod.rs` selects `QemuVirt` or `Rp2350` as `Platform` and defines
+the static `PlatformHal` interface:
 
 | Interface | Contract |
 |---|---|
-| `UART_BASE`, `UART_IRQ` | UART address and interrupt source for task configuration. |
+| `UART_BASE`, `UART_IRQ`, `UART_SIZE` | UART address, interrupt source and MMIO window size for task configuration. |
 | `early_init`, `debug_putc` | Early hardware initialization and polling diagnostic output. |
 | `timer_now_ticks`, `timer_deadline_ticks`, `timer_set_next_ticks`, `timer_freq_hz` | Read time and comparator, program the next deadline, and report frequency; ticks and deadlines are `u64`. |
 | `irq_init`, `irq_enable`, `irq_claim`, `irq_complete` | Initialize and control external interrupt sources, claim an optional source, and complete it. |
@@ -88,10 +115,9 @@ or IRQ ownership.
 QEMU `virt` uses a 10 MHz CLINT, PLIC machine context for hart 0, NS16550A
 UART at `0x10000000` on IRQ 10, and the `sifive_test` shutdown device. The
 platform implementation contains the device addresses and device operations.
-The boundary is not a complete board port: the linker script still fixes RAM
-at `0x80000000`, and the user UART server assumes NS16550A registers and an
-eight-byte MMIO region. A different board requires compatible architecture,
-memory layout, PMP, and user-driver arrangements as well as a HAL.
+The board-specific linker, PMP and user UART implementations are selected with
+the platform. A different board requires compatible architecture, memory
+layout, PMP, and user-driver arrangements as well as a HAL.
 
 ## Native word width
 
@@ -103,16 +129,17 @@ on RV32 and 64 bits on RV64. The trap frame has 32 native-width register slots;
 entry and exit use `sw`/`lw` or `sd`/`ld` respectively. Kernel and task stack
 entry points remain 16-byte aligned.
 
-Notification masks are one native word. An owned IRQ must be in
-`1..usize::BITS`: 1–31 on RV32 or 1–63 on RV64; bit `irq` denotes that
-source. Bit zero is not assignable. IPC carries four native words in
+Notification masks are 64 bits. An owned IRQ must be in `1..64`; bit `irq`
+denotes that source. Bit zero is not assignable. RV32 returns the low and high
+halves in successive registers as defined in the syscall ABI. IPC carries four native words in
 `a1..a4`. The UART WRITE protocol packs bytes little-endian in `a2` and accepts
 1–4 bytes on RV32 or 1–8 on RV64. Values sent as native words are not a
 fixed-width cross-architecture serialization format.
 
 CLINT counters and deadlines remain `u64`. On RV32 the platform reads the
-high, low, and high halves until the high values agree, and programs the
-comparator high half to `u32::MAX` before writing low and final high halves.
+high, low, and high halves until the high values agree. QEMU programs the
+comparator high half to `u32::MAX` before writing the low and final high
+halves; RP2350 writes the low half to `u32::MAX`, then high and final low.
 The RV32 build enables `zicsr` and `zifencei` in addition to the target's base
 features.
 

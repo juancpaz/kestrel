@@ -18,6 +18,7 @@ def source_digest():
     digest = hashlib.sha256()
     sources = [
         ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "rust-toolchain.toml",
+        ROOT / "build.rs", ROOT / "linker-rp2350.ld",
         ROOT / "Makefile", ROOT / ".cargo" / "config.toml", ROOT / "README.md",
         *sorted((ROOT / "src").rglob("*")),
         *sorted((ROOT / "specs").rglob("*.md")),
@@ -241,6 +242,9 @@ def main():
     if not match or int(match.group(1)) != passed or not passed:
         raise RuntimeError("QEMU test count does not match the observed passing results")
     run("rv32", ["make", "check-rv32"])
+    run("uf2-tests", ["python3", "-m", "unittest", "discover", "-s", "scripts",
+                      "-p", "test_elf2uf2.py", "-q"])
+    run("rp2350", ["make", "build-rp2350"])
     kani = run("kani-version", ["cargo", "kani", "--version"]).strip()
     verification = run("verify", ["make", "verify"], permit_warnings=True)
     diagnostics = run("kani-diagnostics", ["cargo", "kani", "--only-codegen", "--debug"],
@@ -293,7 +297,7 @@ def main():
         f"- RV64 QEMU tests: {passed} passed.",
         f"- Kernel Rust SLOC: {sloc} physical nonblank, non-line-comment-only lines, including embedded assembly.",
         f"- Explicit Rust unsafe blocks: {blocks}, including tests and conditional targets; each has a nearby SAFETY comment.",
-        "- Gates: formatting, Clippy RV64/RV32, QEMU RV64 tests, RV32 build and Kani passed.",
+        "- Gates: formatting, Clippy RV64/RV32/RP2350, QEMU RV64 tests, RV32 and RP2350 builds, UF2 packaging and Kani passed.",
         "- Kani uses bounded host models and stubs; it does not prove hardware, assembly or unmodeled behavior.",
         "", "## Git status", "", "```text",
         status if status else ("(clean)" if revision else "(unavailable)"), "```",

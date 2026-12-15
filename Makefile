@@ -1,4 +1,4 @@
-.PHONY: build run debug test check-rv32 lint verify audit
+.PHONY: build run debug test check-rv32 build-rp2350 check-rp2350 lint verify audit
 
 TARGET := target/riscv64gc-unknown-none-elf/debug/kestrel
 QEMU := qemu-system-riscv64
@@ -20,9 +20,16 @@ test: build
 check-rv32:
 	cargo build --target riscv32imac-unknown-none-elf
 
+build-rp2350:
+	cargo build --target riscv32imac-unknown-none-elf --no-default-features --features platform-rp2350
+	python3 scripts/elf2uf2.py target/riscv32imac-unknown-none-elf/debug/kestrel target/kestrel-rp2350.uf2
+
+check-rp2350: build-rp2350
+
 lint:
 	cargo clippy --all-targets --target riscv64gc-unknown-none-elf -- -D warnings
 	cargo clippy --all-targets --target riscv32imac-unknown-none-elf -- -D warnings
+	cargo clippy --bin kestrel --target riscv32imac-unknown-none-elf --no-default-features --features platform-rp2350 -- -D warnings
 
 verify:
 	@cargo kani --version >/dev/null 2>&1 || { printf '%s\n' 'cargo-kani is not installed; install Kani before running make verify.'; exit 1; }
