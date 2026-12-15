@@ -179,6 +179,7 @@ shell_task:
     bgeu s4, t0, .Lsh_done
     mv a0, s4
     mv a1, s2
+    li a2, 5
     li a7, {task_info}
     ecall
     li t0, -5
@@ -239,6 +240,7 @@ shell_task:
 .Lsh_fault_done:
     li a0, 2
     mv a1, s2
+    li a2, 5
     li a7, {task_info}
     ecall
     bnez a0, .Lsh_fail

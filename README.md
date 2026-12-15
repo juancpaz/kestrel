@@ -4,7 +4,8 @@ Kestrel is a small RISC-V bare-metal microkernel for QEMU `virt`. It is
 `no_std`, has no heap allocator or external crate dependencies, and runs its
 kernel in M-mode and linked tasks in U-mode. PMP separates task memory and
 enforces W^X; a timer supports preemption, sleeping and optional quantum-based
-CPU budgets. Synchronous IPC and notifications connect tasks. `PlatformHal`
+CPU budgets. Kernel-owned per-task capability spaces authorize IPC,
+notifications, introspection and attenuated delegation. `PlatformHal`
 isolates the platform device operations; the linker layout and user UART
 driver are still QEMU-specific. RV64 and RV32 are supported build targets.
 

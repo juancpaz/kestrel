@@ -75,15 +75,20 @@ success means the message was delivered, not that the recipient replied.
 Replies are separate sends and can themselves block. There are no message
 queues, timeouts, or implicit reply capabilities.
 
-**REQ-IPC-002.** A receive may filter by sender ID or use `usize::MAX` for any sender. If
-multiple blocked senders match, the lowest task ID wins. Invalid IDs, the
-caller itself, and unused slots produce an invalid-peer error; a terminated
+**REQ-IPC-002.** A receive may filter by a sender capability or use `usize::MAX`
+for any sender with a `RECV` capability in the caller's CSpace. A successful
+receive returns the lowest local handle with `RECV` for that sender. If
+multiple blocked authorized senders match, the lowest task ID wins. Invalid
+capabilities, the caller itself, and unused task slots produce an invalid-peer error; a terminated
 peer produces `PEER_GONE`. When a task terminates, blocked senders targeting
 it and blocked filtered receivers waiting for it wake with `PEER_GONE`.
 An ordinary any-sender receiver also wakes with `PEER_GONE` when no other
-live task remains. An any-sender receive-or-notify remains waiting for a
+live authorized task remains. An any-sender receive-or-notify remains waiting for a
 possible notification instead. A filtered receive-or-notify wakes with the
 peer error when its selected sender terminates.
+When a grant adds a `RECV` capability to a task already blocked in an
+any-sender receive, the kernel immediately matches the lowest-ID eligible
+blocked sender, if any, and wakes both parties.
 
 ## External interrupts and notifications
 
@@ -92,7 +97,8 @@ The kernel claims an external IRQ and sets `1 << irq` in its owner's pending
 mask. An IRQ is in flight until the owner acknowledges it; the kernel does
 not complete the claim at delivery. The owner must service the device and
 invoke `SYS_ACK_IRQ`; exit also completes any in-flight claim and disables the
-source. A claim without a live owner or a second in-flight claim violates a
+source. IRQ notification waits and acknowledgements require an `IRQ_CLAIM`
+capability for the IRQ and the existing exclusive ownership. A claim without a live owner or a second in-flight claim violates a
 kernel assertion.
 
 **REQ-IPC-004.** `SYS_WAIT_NOTIFY` consumes the pending mask or blocks. A combined wait
@@ -103,7 +109,7 @@ notification or combined waiters, and the selected event and registers follow
 
 **REQ-IPC-005.** The U-mode UART server waits with `SYS_RECV_OR_NOTIFY`, drains RX into a
 64-byte circular buffer, acknowledges IRQ 10, and serves readers in FIFO
-order. Its 4-slot reader FIFO stores task IDs. WRITE and READ are IPC
+order. Its 4-slot reader FIFO stores local sender capability handles. WRITE and READ are IPC
 commands 1 and 2; command 3 stops the server only when no readers are pending.
 Replies use `a1` as status (0 success, `usize::MAX` invalid request, or
 `usize::MAX - 1` RX overrun) and `a2` as written length or received byte.

@@ -5,7 +5,7 @@ use core::arch::global_asm;
 // WRITE uses a2 as up to one register of little-endian bytes and a3 as their length.
 // Replies use a1 as status (0 success, -1 invalid request, -2 RX overrun)
 // and a2 as byte count or RX byte. STOP fails while readers are pending.
-// The server reserves 64 bytes for RX and four bytes for the FIFO of waiting task IDs.
+// The server reserves 64 bytes for RX and four bytes for waiting sender handles.
 pub const CMD_UART_WRITE: usize = 1;
 pub const CMD_UART_READ: usize = 2;
 const CMD_UART_STOP: usize = 3;
@@ -34,13 +34,14 @@ uart_server_task:
     sb t0, 1(s0)
 .Lserver_wait:
     li a0, -1
+    li a1, 4
     li a7, {sys_recv_or_notify}
     ecall
     li t0, -1
     beq a0, t0, .Lserver_notify
     li t0, -2
     beq a0, t0, .Lserver_exit
-    li t0, 4
+    li t0, {max_caps}
     bgeu a0, t0, .Lserver_fail
     mv s6, a0
     li s9, 0
@@ -129,7 +130,7 @@ uart_server_task:
     li s11, 1
     j .Lserver_drain
 .Lserver_ack:
-    li a0, {uart_irq}
+    li a0, 4
     li a7, {sys_ack_irq}
     ecall
     bnez a0, .Lserver_fail
@@ -245,9 +246,9 @@ client_task:
     cmd_read = const CMD_UART_READ,
     cmd_stop = const CMD_UART_STOP,
     uart_base = const Platform::UART_BASE,
-    uart_irq = const Platform::UART_IRQ,
     uart_mask = const 1usize << Platform::UART_IRQ,
     word_bytes = const core::mem::size_of::<usize>(),
+    max_caps = const crate::cap::MAX_CAPS_PER_TASK,
 );
 
 #[cfg(test)]
@@ -308,6 +309,7 @@ uart_irq_driver_test:
     sb t0, 4(s0)
     li t0, 1
     sb t0, 1(s0)
+    li a0, 4
     li a7, {sys_wait_notify}
     ecall
     li t0, {uart_mask}
@@ -315,7 +317,7 @@ uart_irq_driver_test:
     lbu t0, 0(s0)
     li t1, 'R'
     bne t0, t1, .Lirq_fail
-    li a0, {uart_irq}
+    li a0, 4
     li a7, {sys_ack_irq}
     ecall
     bnez a0, .Lirq_fail
@@ -325,6 +327,7 @@ uart_irq_driver_test:
 .Lirq_delay:
     addi t0, t0, -1
     bnez t0, .Lirq_delay
+    li a0, 4
     li a7, {sys_wait_notify}
     ecall
     li t0, {uart_mask}
@@ -332,11 +335,11 @@ uart_irq_driver_test:
     lbu t0, 0(s0)
     li t1, 'S'
     bne t0, t1, .Lirq_fail
-    li a0, {uart_irq}
+    li a0, 4
     li a7, {sys_ack_irq}
     ecall
     bnez a0, .Lirq_fail
-    li a0, {uart_irq}
+    li a0, 4
     li a7, {sys_ack_irq}
     ecall
     li t0, -1
@@ -367,6 +370,7 @@ uart_filtered_irq_test:
     li t0, 1
     sb t0, 1(s0)
     li a0, 2
+    li a1, 4
     li a7, {sys_recv_or_notify}
     ecall
     li t0, -1
@@ -376,7 +380,7 @@ uart_filtered_irq_test:
     lbu t0, 0(s0)
     li t1, 'R'
     bne t0, t1, .Lirq_fail
-    li a0, {uart_irq}
+    li a0, 4
     li a7, {sys_ack_irq}
     ecall
     bnez a0, .Lirq_fail
@@ -405,7 +409,7 @@ uart_irq_nonowner_test:
 uart_irq_nonowner_busy_test:
     li s0, 1
 .Lnonowner_start:
-    li a0, {uart_irq}
+    li a0, 4
     li a7, {sys_ack_irq}
     ecall
     li t0, -1
@@ -657,7 +661,6 @@ uart_probe_supervisor_test:
     cmd_read = const CMD_UART_READ,
     cmd_stop = const CMD_UART_STOP,
     uart_base = const Platform::UART_BASE,
-    uart_irq = const Platform::UART_IRQ,
     uart_mask = const 1usize << Platform::UART_IRQ,
     packed_bytes = const 0x4847464544434241u64 as usize,
     word_bytes = const core::mem::size_of::<usize>(),

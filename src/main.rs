@@ -10,6 +10,7 @@
 mod arch;
 #[cfg(not(kani))]
 mod boot;
+mod cap;
 #[cfg(not(kani))]
 mod console;
 mod ipc;
@@ -168,6 +169,26 @@ fn run_demo() -> ! {
         }
     );
 
+    use crate::cap::{CSpace, CapObject, CapRights, Capability};
+    let mut server_caps = CSpace::EMPTY;
+    server_caps.slots[1] = Capability::new(
+        CapObject::TaskEndpoint(1),
+        CapRights::SEND.union(CapRights::RECV),
+    );
+    server_caps.slots[4] = Capability::new(CapObject::Irq(plic::UART_IRQ), CapRights::IRQ_CLAIM);
+    let mut shell_caps = CSpace::EMPTY;
+    shell_caps.slots[0] = Capability::new(
+        CapObject::TaskEndpoint(0),
+        CapRights::SEND.union(CapRights::RECV),
+    );
+    shell_caps.slots[2] = Capability::new(
+        CapObject::FaultTrigger,
+        CapRights::SEND.union(CapRights::RECV),
+    );
+    shell_caps.slots[5] = Capability::new(CapObject::SysInfo, CapRights::SYSINFO);
+    let mut fault_caps = CSpace::EMPTY;
+    fault_caps.slots[1] = Capability::new(CapObject::TaskEndpoint(1), CapRights::RECV);
+
     let report = scheduler::run(&[
         task::TaskSpec {
             entry: user_uart::uart_server_task as *const () as usize,
@@ -175,7 +196,7 @@ fn run_demo() -> ! {
             mmio: Some(task::MmioRegion::UART),
             owned_irq: Some(plic::UART_IRQ),
             cpu_budget_ticks: None,
-            can_inspect_tasks: false,
+            cspace: server_caps,
         },
         task::TaskSpec {
             entry: user_shell::shell_task as *const () as usize,
@@ -183,7 +204,7 @@ fn run_demo() -> ! {
             mmio: None,
             owned_irq: None,
             cpu_budget_ticks: None,
-            can_inspect_tasks: true,
+            cspace: shell_caps,
         },
         task::TaskSpec {
             entry: user_shell::fault_task as *const () as usize,
@@ -191,7 +212,7 @@ fn run_demo() -> ! {
             mmio: None,
             owned_irq: None,
             cpu_budget_ticks: None,
-            can_inspect_tasks: false,
+            cspace: fault_caps,
         },
     ]);
     panic!(
@@ -384,7 +405,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_sleep_low as *const () as usize,
@@ -392,7 +413,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
         ]);
         let high = report.tasks[0].unwrap();
@@ -425,7 +446,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_sleep_zero_beta as *const () as usize,
@@ -433,7 +454,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
         ]);
         assert_eq!(
@@ -457,7 +478,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: Some(1),
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_budget_low as *const () as usize,
@@ -465,7 +486,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
         ]);
         assert_eq!(
@@ -538,7 +559,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
             crate::task::TaskSpec {
                 entry: crate::user::task_beta as *const () as usize,
@@ -546,7 +567,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
         ]);
         use crate::scheduler::{SwitchReason, TraceEvent};
@@ -583,7 +604,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
             crate::task::TaskSpec {
                 entry: crate::user::task_beta as *const () as usize,
@@ -591,7 +612,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
         ]);
         assert_trace(
@@ -615,7 +636,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_preempt_beta as *const () as usize,
@@ -623,7 +644,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
         ]);
         assert!(report.trace().contains(&crate::scheduler::TraceEvent {
@@ -644,7 +665,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_isolation_beta as *const () as usize,
@@ -652,7 +673,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
         ]);
         assert_success(report.tasks[0]);
@@ -678,7 +699,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
             crate::task::TaskSpec {
                 entry: crate::user::user_isolation_beta_owner as *const () as usize,
@@ -686,7 +707,7 @@ mod tests {
                 mmio: None,
                 owned_irq: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
             },
         ]);
         let alpha = report.tasks[0].unwrap();
@@ -709,7 +730,7 @@ mod tests {
             mmio: None,
             owned_irq: None,
             cpu_budget_ticks: None,
-            can_inspect_tasks: false,
+            cspace: crate::cap::CSpace::EMPTY,
         };
         let report = crate::scheduler::run(&[spec; crate::task::MAX_TASKS]);
         for task in report.tasks {
@@ -724,7 +745,7 @@ mod tests {
             mmio: None,
             owned_irq: None,
             cpu_budget_ticks: None,
-            can_inspect_tasks: false,
+            cspace: crate::cap::test_cspace(),
         }
     }
 
@@ -734,7 +755,10 @@ mod tests {
         assert_success(denied.tasks[0]);
 
         let mut allowed = ipc_spec(crate::user::user_task_info_valid, 1);
-        allowed.can_inspect_tasks = true;
+        allowed.cspace.slots[5] = crate::cap::Capability::new(
+            crate::cap::CapObject::SysInfo,
+            crate::cap::CapRights::SYSINFO,
+        );
         let report = crate::scheduler::run(&[allowed]);
         assert_success(report.tasks[0]);
     }
@@ -750,7 +774,10 @@ mod tests {
             (crate::user::user_task_info_crossing_boundary, None),
         ] {
             let mut spec = ipc_spec(entry, 1);
-            spec.can_inspect_tasks = true;
+            spec.cspace.slots[5] = crate::cap::Capability::new(
+                crate::cap::CapObject::SysInfo,
+                crate::cap::CapRights::SYSINFO,
+            );
             let report = crate::scheduler::run(&[spec]);
             let task = report.tasks[0].unwrap();
             let expected = expected_address.unwrap_or(task.memory_end - 8);
@@ -878,6 +905,88 @@ mod tests {
                 Some(crate::task::Wait::Receive { sender: None })
             );
         }
+    }
+
+    #[test_case]
+    fn capabilities_reject_missing_handles_and_rights() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+        let mut spec = ipc_spec(
+            crate::user_ipc_tests::cap_reject_invalid_and_missing_rights,
+            1,
+        );
+        spec.cspace = CSpace::EMPTY;
+        spec.cspace.slots[1] = Capability::new(CapObject::TaskEndpoint(1), CapRights::RECV);
+        spec.cspace.slots[4] = Capability::new(CapObject::Irq(10), CapRights::NONE);
+        let report = crate::scheduler::run(&[spec]);
+        assert_success(report.tasks[0]);
+    }
+
+    #[test_case]
+    fn receive_any_excludes_unauthorized_senders() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+        let mut receiver = ipc_spec(crate::user_ipc_tests::cap_receive_authorized_any, 1);
+        receiver.cspace = CSpace::EMPTY;
+        receiver.cspace.slots[2] = Capability::new(CapObject::TaskEndpoint(2), CapRights::RECV);
+        let sender = |entry, priority| {
+            let mut spec = ipc_spec(entry, priority);
+            spec.cspace = CSpace::EMPTY;
+            spec.cspace.slots[0] = Capability::new(CapObject::TaskEndpoint(0), CapRights::SEND);
+            spec
+        };
+        let report = crate::scheduler::run(&[
+            receiver,
+            sender(crate::user_ipc_tests::cap_unauthorized_sender, 9),
+            sender(crate::user_ipc_tests::ipc_send_zero, 5),
+        ]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        for task in report.tasks.into_iter().take(3) {
+            assert_success(task);
+        }
+    }
+
+    #[test_case]
+    fn ipc_uses_local_handles_not_task_ids() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+        let mut receiver = ipc_spec(crate::user_ipc_tests::cap_remapped_receiver, 9);
+        receiver.cspace = CSpace::EMPTY;
+        receiver.cspace.slots[7] = Capability::new(CapObject::TaskEndpoint(1), CapRights::RECV);
+        let mut sender = ipc_spec(crate::user_ipc_tests::cap_remapped_sender, 1);
+        sender.cspace = CSpace::EMPTY;
+        sender.cspace.slots[6] = Capability::new(CapObject::TaskEndpoint(0), CapRights::SEND);
+        let report = crate::scheduler::run(&[receiver, sender]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
+    }
+
+    #[test_case]
+    fn capability_grant_attenuates_and_delivers_authority() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+        let mut sender = ipc_spec(crate::user_ipc_tests::cap_grant_sender, 1);
+        sender.cspace = CSpace::EMPTY;
+        sender.cspace.slots[1] = Capability::new(CapObject::TaskEndpoint(1), CapRights::SEND);
+        sender.cspace.slots[2] = Capability::new(
+            CapObject::TaskEndpoint(2),
+            CapRights::SEND.union(CapRights::GRANT),
+        );
+        let mut recipient = ipc_spec(crate::user_ipc_tests::cap_grant_recipient, 5);
+        recipient.cspace = CSpace::EMPTY;
+        recipient.cspace.slots[0] = Capability::new(
+            CapObject::TaskEndpoint(0),
+            CapRights::SEND.union(CapRights::RECV),
+        );
+        let mut receiver = ipc_spec(crate::user_ipc_tests::cap_grant_receiver, 9);
+        receiver.cspace = CSpace::EMPTY;
+        receiver.cspace.slots[1] = Capability::new(CapObject::TaskEndpoint(1), CapRights::RECV);
+        let report = crate::scheduler::run(&[sender, recipient, receiver]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        for task in report.tasks.into_iter().take(3) {
+            assert_success(task);
+        }
+        assert_eq!(
+            report.tasks[1].unwrap().cspace.slots[1],
+            Capability::new(CapObject::TaskEndpoint(2), CapRights::SEND)
+        );
     }
 
     fn uart_specs(client: unsafe extern "C" fn()) -> [crate::task::TaskSpec; 2] {

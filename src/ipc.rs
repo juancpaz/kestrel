@@ -1,4 +1,4 @@
-//! Synchronous register IPC: send returns zero, receive returns the sender ID.
+//! Synchronous register IPC: send returns zero, receive returns a local handle.
 //! Payloads occupy a1..a4; errors occupy values outside the task ID range.
 //! SYS_WAIT_NOTIFY returns and clears the pending IRQ bit mask, or blocks.
 //! SYS_ACK_IRQ accepts only the caller's claimed, in-flight IRQ.
@@ -15,9 +15,19 @@ pub const PEER_GONE: usize = usize::MAX - 1;
 pub const UNAVAILABLE: usize = usize::MAX - 2;
 pub const NOTIFICATION: usize = usize::MAX;
 pub const COMBINED_INVALID: usize = usize::MAX - 3;
+pub const CAP_SPACE_FULL: usize = usize::MAX - 3;
 pub const NOT_FOUND: usize = usize::MAX - 4;
-pub const DENIED: usize = usize::MAX - 5;
+pub const ERR_PERMISSION_DENIED: usize = usize::MAX - 5;
+pub const ERR_INVALID_CAP: usize = usize::MAX - 6;
 pub const OK: usize = 0;
+
+pub fn capability_error(error: crate::cap::CapError) -> usize {
+    match error {
+        crate::cap::CapError::Invalid => ERR_INVALID_CAP,
+        crate::cap::CapError::Denied => ERR_PERMISSION_DENIED,
+        crate::cap::CapError::Full => CAP_SPACE_FULL,
+    }
+}
 
 pub enum Action {
     Continue { woken: Option<usize> },
@@ -49,21 +59,34 @@ pub fn send(
     current: usize,
     frame: &mut TrapFrame,
 ) -> Action {
-    let target = frame.registers[10];
+    let target = match tasks[current]
+        .as_ref()
+        .expect("missing current task")
+        .cspace
+        .endpoint(frame.registers[10], crate::cap::CapRights::SEND, true)
+    {
+        Ok(target) => target,
+        Err(error) => {
+            frame.registers[10] = capability_error(error);
+            return Action::Continue { woken: None };
+        }
+    };
     if let Some(error) = peer_error(tasks, current, target) {
         frame.registers[10] = error;
         return Action::Continue { woken: None };
     }
 
     let receiver = tasks[target].as_mut().unwrap();
-    if receiver.state == TaskState::Blocked
-        && matches!(
-            receiver.waiting,
-            Some(Wait::Receive { sender } | Wait::ReceiveOrNotify { sender })
-                if sender.is_none() || sender == Some(current)
-        )
-    {
-        receiver.context.registers[10] = current;
+    let sender_handle = receiver.cspace.receiver_handle(current).filter(|_| {
+        receiver.state == TaskState::Blocked
+            && matches!(
+                receiver.waiting,
+                Some(Wait::Receive { sender } | Wait::ReceiveOrNotify { sender })
+                    if sender.is_none() || sender == Some(current)
+            )
+    });
+    if let Some(sender_handle) = sender_handle {
+        receiver.context.registers[10] = sender_handle;
         receiver.context.registers[11..15].copy_from_slice(&frame.registers[11..15]);
         receiver.waiting = None;
         receiver.wake_deadline_ticks = None;
@@ -87,11 +110,23 @@ pub fn receive(
     let sender = if requested == ANY {
         None
     } else {
-        if let Some(error) = peer_error(tasks, current, requested) {
+        let peer = match tasks[current]
+            .as_ref()
+            .expect("missing current task")
+            .cspace
+            .endpoint(requested, crate::cap::CapRights::RECV, true)
+        {
+            Ok(peer) => peer,
+            Err(error) => {
+                frame.registers[10] = capability_error(error);
+                return Action::Continue { woken: None };
+            }
+        };
+        if let Some(error) = peer_error(tasks, current, peer) {
             frame.registers[10] = error;
             return Action::Continue { woken: None };
         }
-        Some(requested)
+        Some(peer)
     };
 
     // Matching blocked senders are selected deterministically by task ID.
@@ -99,13 +134,24 @@ pub fn receive(
         let task = task.as_ref()?;
         (task.state == TaskState::Blocked
             && task.waiting == Some(Wait::Send { target: current })
+            && tasks[current]
+                .as_ref()
+                .unwrap()
+                .cspace
+                .receiver_handle(id)
+                .is_some()
             && (sender.is_none() || sender == Some(id)))
         .then_some(id)
     });
 
     if let Some(id) = pending {
+        frame.registers[10] = tasks[current]
+            .as_ref()
+            .unwrap()
+            .cspace
+            .receiver_handle(id)
+            .unwrap();
         let source = tasks[id].as_mut().unwrap();
-        frame.registers[10] = id;
         frame.registers[11..15].copy_from_slice(&source.context.registers[11..15]);
         source.context.registers[10] = OK;
         source.waiting = None;
@@ -116,6 +162,12 @@ pub fn receive(
     } else if sender.is_none()
         && !tasks.iter().enumerate().any(|(id, task)| {
             id != current
+                && tasks[current]
+                    .as_ref()
+                    .unwrap()
+                    .cspace
+                    .receiver_handle(id)
+                    .is_some()
                 && task
                     .as_ref()
                     .is_some_and(|task| task.state != TaskState::Terminated)
@@ -134,6 +186,15 @@ pub fn receive_or_notify(
     frame: &mut TrapFrame,
 ) -> Action {
     let task = tasks[current].as_mut().expect("missing current task");
+    if frame.registers[10] != ANY {
+        if let Err(error) =
+            task.cspace
+                .endpoint(frame.registers[10], crate::cap::CapRights::RECV, true)
+        {
+            frame.registers[10] = capability_error(error);
+            return Action::Continue { woken: None };
+        }
+    }
     if task.pending_notifications != 0 {
         frame.registers[10] = NOTIFICATION;
         frame.registers[11] = task.pending_notifications;
@@ -157,6 +218,43 @@ pub fn receive_or_notify(
     }
 }
 
+pub fn match_after_grant(tasks: &mut [Option<Task>; MAX_TASKS], receiver: usize) -> Option<usize> {
+    let task = tasks[receiver].as_ref()?;
+    if task.state != TaskState::Blocked
+        || !matches!(
+            task.waiting,
+            Some(Wait::Receive { sender: None } | Wait::ReceiveOrNotify { sender: None })
+        )
+    {
+        return None;
+    }
+    let (sender, handle) = tasks.iter().enumerate().find_map(|(id, candidate)| {
+        let candidate = candidate.as_ref()?;
+        if candidate.state != TaskState::Blocked
+            || candidate.waiting != Some(Wait::Send { target: receiver })
+        {
+            return None;
+        }
+        task.cspace.receiver_handle(id).map(|handle| (id, handle))
+    })?;
+    let registers = &tasks[sender].as_ref().unwrap().context.registers;
+    let payload = [registers[11], registers[12], registers[13], registers[14]];
+    let sending = tasks[sender].as_mut().unwrap();
+    sending.context.registers[10] = OK;
+    sending.waiting = None;
+    sending.wake_deadline_ticks = None;
+    sending.ticks_used_in_quantum = 0;
+    sending.state = TaskState::Ready;
+    let receiving = tasks[receiver].as_mut().unwrap();
+    receiving.context.registers[10] = handle;
+    receiving.context.registers[11..15].copy_from_slice(&payload);
+    receiving.waiting = None;
+    receiving.wake_deadline_ticks = None;
+    receiving.ticks_used_in_quantum = 0;
+    receiving.state = TaskState::Ready;
+    Some(sender)
+}
+
 pub fn peer_terminated(tasks: &mut [Option<Task>; MAX_TASKS], exited: usize) {
     for id in 0..MAX_TASKS {
         let wait = match tasks[id].as_ref() {
@@ -176,6 +274,12 @@ pub fn peer_terminated(tasks: &mut [Option<Task>; MAX_TASKS], exited: usize) {
             Some(Wait::Receive { sender: None }) => {
                 !tasks.iter().enumerate().any(|(other, task)| {
                     other != id
+                        && tasks[id]
+                            .as_ref()
+                            .unwrap()
+                            .cspace
+                            .receiver_handle(other)
+                            .is_some()
                         && task
                             .as_ref()
                             .is_some_and(|task| task.state != TaskState::Terminated)
@@ -215,7 +319,7 @@ pub fn peer_terminated(tasks: &mut [Option<Task>; MAX_TASKS], exited: usize) {
                 waiting,
                 wake_deadline_ticks: None,
                 cpu_budget_ticks: None,
-                can_inspect_tasks: false,
+                cspace: crate::cap::CSpace::EMPTY,
                 ticks_used_in_quantum: 0,
                 ticks_used: 0,
                 pending_notifications: 0,

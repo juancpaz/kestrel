@@ -20,8 +20,8 @@ user-facing task-creation syscall. Trap entry saves the general registers on a
 trusted kernel stack and restores the selected user context before `mret`.
 
 The normal boot starts the IRQ-owning UART server, an interactive shell and a
-fault demonstration task in U-mode. The shell has the task-inspection
-capability but no MMIO grant; it uses synchronous IPC for UART input and
+fault demonstration task in U-mode. The shell has task-inspection, UART
+endpoint and fault-trigger capabilities but no MMIO grant; it uses synchronous IPC for UART input and
 output. The server and shell continue waiting for input rather than shutting
 down after the banner. Kernel diagnostic output still uses the platform's
 polling console.
@@ -38,6 +38,38 @@ kernel on the resulting access fault. The shell remains operational and
 reports its terminated state via introspection. The demonstration is one-shot:
 the existing scheduler does not restart terminated task slots, and subsequent
 `fault` commands report that the demonstration has already terminated.
+
+## Capabilities
+
+**REQ-CAP-001.** Each task has a kernel-resident static CSpace of eight slots.
+A native-word `CapHandle` is an index in the calling task's CSpace, not an
+object ID or a pointer. Slots contain an object (`TaskEndpoint(task ID)`,
+`Irq(IRQ)`, `SysInfo`, `FaultTrigger`, or `Empty`) and rights (`SEND`, `RECV`,
+`IRQ_CLAIM`, `SYSINFO`, `GRANT`). U-mode cannot write its CSpace. A handle
+outside the table, an empty slot, or an object of the wrong kind is invalid;
+a valid object without the required right is denied. Guessing a slot number
+cannot manufacture authority not already installed in that caller's CSpace.
+Handles are local indices, not cryptographic or globally unique tokens.
+
+**REQ-CAP-002.** The M-mode boot configuration installs capabilities explicitly.
+In normal boot, the shell has `SEND|RECV` for the UART server, `SYSINFO`, and
+`SEND|RECV` for the singleton `FaultTrigger` (the preconfigured fault task in
+slot 2). The UART server has `SEND|RECV` for the shell and `IRQ_CLAIM` for its
+owned UART IRQ. The fault task has `RECV` for the shell. No other authority,
+including `GRANT`, is installed in these tasks. The singleton trigger does not
+create or restart tasks and cannot address an arbitrary task slot.
+The server uses handle 1 for the shell and 4 for the IRQ; the shell uses
+handles 0 for UART, 2 for the trigger, and 5 for `SysInfo`; the fault task
+uses handle 1 for the shell. These assignments are specific to normal boot.
+
+**REQ-CAP-003.** `SYS_CAP_GRANT` copies a capability only when its source has
+`GRANT` and the caller also holds a `SEND` endpoint to the live destination
+task. The new rights are exactly the bitwise intersection of the requested and
+source rights. The kernel selects an empty destination slot; it never replaces
+an occupied entry. No revocation, capability deletion, or delegation consent
+protocol is provided. A recipient can be denied further slots by a task
+holding `SEND` to it; granting does not alter PMP mappings
+or IRQ ownership.
 
 ## Platform boundary
 

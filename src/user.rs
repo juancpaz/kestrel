@@ -11,6 +11,7 @@ pub const SYS_RECV_OR_NOTIFY: usize = 8;
 pub const SYS_GET_TICKS: usize = 9;
 pub const SYS_SLEEP_MS: usize = 10;
 pub const SYS_TASK_INFO: usize = 11;
+pub const SYS_CAP_GRANT: usize = 12;
 
 xlen_global_asm!(
     r#"
@@ -387,6 +388,7 @@ user_task_info_valid:
     addi sp, sp, -64
     li a0, 0
     addi a1, sp, 1
+    li a2, 5
     li a7, {sys_task_info}
     ecall
     bnez a0, .Linfo_failure
@@ -402,11 +404,13 @@ user_task_info_valid:
     bne t0, t1, .Linfo_failure
     li a0, 4
     addi a1, sp, 1
+    li a2, 5
     li a7, {sys_task_info}
     ecall
     li t0, -1
     bne a0, t0, .Linfo_failure
     li a0, 3
+    li a2, 5
     li a7, {sys_task_info}
     ecall
     li t0, -5
@@ -418,6 +422,7 @@ user_task_info_valid:
 user_task_info_denied:
     li a0, -1
     li a1, -1
+    li a2, 5
     li a7, {sys_task_info}
     ecall
     li t0, -6
@@ -429,6 +434,7 @@ user_task_info_denied:
 user_task_info_invalid_address:
     li a0, 0
     li a1, -1
+    li a2, 5
     li a7, {sys_task_info}
     ecall
     j .Linfo_failure
@@ -437,6 +443,7 @@ user_task_info_invalid_address:
 user_task_info_kernel_address:
     li a0, 0
     li a1, 0x80000000
+    li a2, 5
     li a7, {sys_task_info}
     ecall
     j .Linfo_failure
@@ -445,6 +452,7 @@ user_task_info_kernel_address:
 user_task_info_crossing_boundary:
     li a0, 0
     addi a1, sp, -8
+    li a2, 5
     li a7, {sys_task_info}
     ecall
     j .Linfo_failure

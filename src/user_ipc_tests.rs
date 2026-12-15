@@ -144,6 +144,131 @@ ipc_deadlock_one:
     ecall
     j .Lfail
 
+    .global cap_reject_invalid_and_missing_rights
+cap_reject_invalid_and_missing_rights:
+    li a0, 0
+    li a7, {send}
+    ecall
+    li t0, -7
+    bne a0, t0, .Lfail
+    li a0, 8
+    li a7, {send}
+    ecall
+    li t0, -7
+    bne a0, t0, .Lfail
+    li a0, 1
+    li a7, {send}
+    ecall
+    li t0, -6
+    bne a0, t0, .Lfail
+    li a0, 4
+    li a7, {ack_irq}
+    ecall
+    li t0, -6
+    bne a0, t0, .Lfail
+    li a0, 6
+    li a7, {ack_irq}
+    ecall
+    li t0, -7
+    bne a0, t0, .Lfail
+    li a0, 4
+    li a7, {wait_notify}
+    ecall
+    li t0, -6
+    bne a0, t0, .Lfail
+    j .Lok
+
+    .global cap_receive_authorized_any
+cap_receive_authorized_any:
+    li a0, -1
+    li a7, {recv}
+    ecall
+    li t0, 2
+    bne a0, t0, .Lfail
+    j .Lok
+
+    .global cap_remapped_receiver
+cap_remapped_receiver:
+    li a0, 7
+    li a7, {recv}
+    ecall
+    li t0, 7
+    bne a0, t0, .Lfail
+    j .Lok
+
+    .global cap_remapped_sender
+cap_remapped_sender:
+    li a0, 0
+    li a7, {send}
+    ecall
+    li t0, -7
+    bne a0, t0, .Lfail
+    li a0, 6
+    li a7, {send}
+    ecall
+    bnez a0, .Lfail
+    j .Lok
+
+    .global cap_unauthorized_sender
+cap_unauthorized_sender:
+    li a0, 0
+    li a7, {send}
+    ecall
+    li t0, -2
+    bne a0, t0, .Lfail
+    j .Lok
+
+    .global cap_grant_sender
+cap_grant_sender:
+    li a0, 2
+    li a1, 1
+    li a2, 3
+    li a7, {grant}
+    ecall
+    li t0, 1
+    bne a0, t0, .Lfail
+    mv a1, a0
+    li a0, 1
+    li a7, {send}
+    ecall
+    bnez a0, .Lfail
+    j .Lok
+
+    .global cap_grant_recipient
+cap_grant_recipient:
+    li a0, 0
+    li a7, {recv}
+    ecall
+    bnez a0, .Lfail
+    li t0, 1
+    bne a1, t0, .Lfail
+    li a0, 1
+    li a7, {recv}
+    ecall
+    li t0, -6
+    bne a0, t0, .Lfail
+    li a0, 1
+    li a1, 0
+    li a2, 31
+    li a7, {grant}
+    ecall
+    li t0, -6
+    bne a0, t0, .Lfail
+    li a0, 1
+    li a7, {send}
+    ecall
+    bnez a0, .Lfail
+    j .Lok
+
+    .global cap_grant_receiver
+cap_grant_receiver:
+    li a0, 1
+    li a7, {recv}
+    ecall
+    li t0, 1
+    bne a0, t0, .Lfail
+    j .Lok
+
 .Lok:
     li a0, 0
     j .Lexit
@@ -156,6 +281,9 @@ ipc_deadlock_one:
 "#,
     send = const crate::user::SYS_SEND,
     recv = const crate::user::SYS_RECV,
+    grant = const crate::user::SYS_CAP_GRANT,
+    ack_irq = const crate::user::SYS_ACK_IRQ,
+    wait_notify = const crate::user::SYS_WAIT_NOTIFY,
     exit = const crate::user::SYS_EXIT,
 );
 
@@ -173,4 +301,12 @@ extern "C" {
     pub fn ipc_recv_dead_peer();
     pub fn ipc_deadlock_zero();
     pub fn ipc_deadlock_one();
+    pub fn cap_reject_invalid_and_missing_rights();
+    pub fn cap_receive_authorized_any();
+    pub fn cap_remapped_receiver();
+    pub fn cap_remapped_sender();
+    pub fn cap_unauthorized_sender();
+    pub fn cap_grant_sender();
+    pub fn cap_grant_recipient();
+    pub fn cap_grant_receiver();
 }

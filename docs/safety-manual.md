@@ -25,7 +25,15 @@ hardware faults.
   selected range and permission arithmetic, not hardware enforcement.
 * **IRQ ownership:** `scheduler::run` rejects duplicate or unrepresentable
   IRQ owners. The scheduler records a claim until the owner acknowledges it or
-  exits. The PLIC and device must conform to the platform contract.
+  exits. IRQ waits and acknowledgements also require a matching capability;
+  delegation does not transfer IRQ ownership. The PLIC and device must conform
+  to the platform contract.
+* **Capability authority:** each task's CSpace resides in kernel memory.
+  Operations resolve local handles and check object type and rights before
+  accessing the selected resource. Grants require `GRANT`, a `SEND` capability
+  to the recipient, and an empty slot; rights are intersected, not amplified.
+  Boot configuration is trusted, handles can be guessed but cannot create
+  authority, and there is no revocation or recipient consent mechanism.
 * **Temporal interference:** timer-driven preemption and optional task budgets
   throttle a continuously running budget-limited task. The quantum-based
   accounting is not a precise CPU-time measurement or a hardware watchdog.

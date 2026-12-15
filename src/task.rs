@@ -73,7 +73,7 @@ pub struct Task {
     pub waiting: Option<Wait>,
     pub wake_deadline_ticks: Option<u64>,
     pub cpu_budget_ticks: Option<u32>,
-    pub can_inspect_tasks: bool,
+    pub cspace: crate::cap::CSpace,
     pub ticks_used_in_quantum: u32,
     pub ticks_used: u64,
     pub pending_notifications: usize,
@@ -91,7 +91,7 @@ pub struct TaskSpec {
     pub mmio: Option<MmioRegion>,
     pub owned_irq: Option<u32>,
     pub cpu_budget_ticks: Option<u32>,
-    pub can_inspect_tasks: bool,
+    pub cspace: crate::cap::CSpace,
 }
 
 #[cfg(not(kani))]
@@ -138,7 +138,7 @@ impl Task {
             waiting: None,
             wake_deadline_ticks: None,
             cpu_budget_ticks: spec.cpu_budget_ticks,
-            can_inspect_tasks: spec.can_inspect_tasks,
+            cspace: spec.cspace,
             ticks_used_in_quantum: 0,
             ticks_used: 0,
             pending_notifications: 0,

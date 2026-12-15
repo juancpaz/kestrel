@@ -263,6 +263,13 @@ extern "C" fn trap_handler(frame: &mut TrapFrame) {
                     terminate_user_task(frame, mepc + 4, 7, address);
                 }
             }
+            crate::user::SYS_CAP_GRANT => {
+                if crate::scheduler::active() {
+                    crate::scheduler::grant_capability(frame, mepc + 4);
+                } else {
+                    frame.registers[10] = crate::ipc::UNAVAILABLE;
+                }
+            }
             syscall => {
                 crate::println!("User error: unknown syscall {}", syscall);
                 terminate_user_task(frame, mepc + 4, usize::MAX, syscall);

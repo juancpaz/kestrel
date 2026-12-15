@@ -394,8 +394,8 @@ pub fn task_info(frame: &mut TrapFrame) -> bool {
     with_state(|state| {
         let current = state.current.expect("no running task");
         let caller = state.tasks[current].as_ref().expect("missing running task");
-        if !caller.can_inspect_tasks {
-            frame.registers[10] = crate::ipc::DENIED;
+        if let Err(error) = caller.cspace.sysinfo(frame.registers[12]) {
+            frame.registers[10] = crate::ipc::capability_error(error);
             return true;
         }
         let slot = frame.registers[10];
@@ -623,6 +623,20 @@ pub fn reschedule(
 pub fn handle_ipc(frame: &mut TrapFrame, mepc: usize, send: bool, notify: bool) {
     with_state(|state| {
         let current = state.current.expect("no running task");
+        if notify {
+            let task = state.tasks[current].as_ref().expect("missing running task");
+            let irq = match task.cspace.irq(frame.registers[11]) {
+                Ok(irq) => irq,
+                Err(error) => {
+                    frame.registers[10] = crate::ipc::capability_error(error);
+                    return;
+                }
+            };
+            if task.owned_irq != Some(irq) {
+                frame.registers[10] = crate::ipc::COMBINED_INVALID;
+                return;
+            }
+        }
         let action = if send {
             crate::ipc::send(&mut state.tasks, current, frame)
         } else if notify {
@@ -653,6 +667,17 @@ pub fn wait_notify(frame: &mut TrapFrame, mepc: usize) {
     with_state(|state| {
         let current = state.current.expect("no running task");
         let task = state.tasks[current].as_mut().unwrap();
+        let irq = match task.cspace.irq(frame.registers[10]) {
+            Ok(irq) => irq,
+            Err(error) => {
+                frame.registers[10] = crate::ipc::capability_error(error);
+                return;
+            }
+        };
+        if task.owned_irq != Some(irq) {
+            frame.registers[10] = crate::ipc::INVALID;
+            return;
+        }
         if let crate::ipc::Action::Block(wait) = crate::ipc::wait_notify(task, frame) {
             task.ticks_used_in_quantum = 0;
             state.save_current(frame, mepc, TaskState::Blocked, Some(wait));
@@ -665,13 +690,69 @@ pub fn ack_irq(frame: &mut TrapFrame) {
     with_state(|state| {
         let current = state.current.expect("no running task");
         let task = state.tasks[current].as_mut().unwrap();
-        let irq = frame.registers[10];
-        if task.owned_irq.map(|owned| owned as usize) != Some(irq) || !task.irq_in_flight {
+        let irq = match task.cspace.irq(frame.registers[10]) {
+            Ok(irq) => irq,
+            Err(error) => {
+                frame.registers[10] = crate::ipc::capability_error(error);
+                return;
+            }
+        };
+        if task.owned_irq != Some(irq) || !task.irq_in_flight {
             frame.registers[10] = crate::ipc::INVALID;
         } else {
-            crate::plic::complete(irq as u32);
+            crate::plic::complete(irq);
             task.irq_in_flight = false;
             frame.registers[10] = crate::ipc::OK;
+        }
+    });
+}
+
+pub fn grant_capability(frame: &mut TrapFrame, mepc: usize) {
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        let source = state.tasks[current]
+            .as_ref()
+            .expect("missing running task")
+            .cspace;
+        let target = match source.endpoint(frame.registers[11], crate::cap::CapRights::SEND, false)
+        {
+            Ok(target) if target < MAX_TASKS && target != current => target,
+            Ok(_) => {
+                frame.registers[10] = crate::ipc::INVALID;
+                return;
+            }
+            Err(error) => {
+                frame.registers[10] = crate::ipc::capability_error(error);
+                return;
+            }
+        };
+        let Some(destination) = state.tasks[target].as_mut() else {
+            frame.registers[10] = crate::ipc::INVALID;
+            return;
+        };
+        if destination.state == TaskState::Terminated {
+            frame.registers[10] = crate::ipc::PEER_GONE;
+            return;
+        }
+        frame.registers[10] = match crate::cap::grant_capability(
+            &source,
+            frame.registers[10],
+            &mut destination.cspace,
+            frame.registers[12],
+        ) {
+            Ok(handle) => handle,
+            Err(error) => crate::ipc::capability_error(error),
+        };
+        if frame.registers[10] < crate::cap::MAX_CAPS_PER_TASK {
+            if let Some(sender) = crate::ipc::match_after_grant(&mut state.tasks, target) {
+                let priority = state.tasks[current].unwrap().priority;
+                if state.tasks[target].unwrap().priority > priority
+                    || state.tasks[sender].unwrap().priority > priority
+                {
+                    state.save_current(frame, mepc, TaskState::Ready, None);
+                    state.switch(frame, current, SwitchReason::Wake);
+                }
+            }
         }
     });
 }
@@ -693,6 +774,46 @@ mod tests {
     use super::*;
 
     #[test_case]
+    fn grant_wakes_newly_authorized_blocked_rendezvous() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+        let spec = TaskSpec {
+            entry: crate::user::task_alpha as *const () as usize,
+            priority: 1,
+            mmio: None,
+            owned_irq: None,
+            cpu_budget_ticks: None,
+            cspace: CSpace::EMPTY,
+        };
+        let mut tasks = [None; MAX_TASKS];
+        tasks[0] = Some(Task::new(0, spec));
+        tasks[1] = Some(Task::new(1, spec));
+        let receiver = tasks[0].as_mut().unwrap();
+        receiver.state = TaskState::Blocked;
+        receiver.waiting = Some(Wait::ReceiveOrNotify { sender: None });
+        let sender = tasks[1].as_mut().unwrap();
+        sender.state = TaskState::Blocked;
+        sender.waiting = Some(Wait::Send { target: 0 });
+        sender.context.registers[11..15].copy_from_slice(&[11, 22, 33, 44]);
+        assert_eq!(crate::ipc::match_after_grant(&mut tasks, 0), None);
+        let mut source = CSpace::EMPTY;
+        source.slots[0] = Capability::new(
+            CapObject::TaskEndpoint(1),
+            CapRights::RECV.union(CapRights::GRANT),
+        );
+        crate::cap::grant_capability(&source, 0, &mut tasks[0].as_mut().unwrap().cspace, 2)
+            .unwrap();
+        assert_eq!(crate::ipc::match_after_grant(&mut tasks, 0), Some(1));
+        assert_eq!(tasks[0].unwrap().state, TaskState::Ready);
+        assert_eq!(tasks[0].unwrap().context.registers[10], 0);
+        assert_eq!(
+            &tasks[0].unwrap().context.registers[11..15],
+            &[11, 22, 33, 44]
+        );
+        assert_eq!(tasks[1].unwrap().state, TaskState::Ready);
+        assert_eq!(tasks[1].unwrap().context.registers[10], crate::ipc::OK);
+    }
+
+    #[test_case]
     fn combined_receive_preserves_sender_filter_and_notification_priority() {
         let spec = TaskSpec {
             entry: crate::user::task_alpha as *const () as usize,
@@ -700,7 +821,7 @@ mod tests {
             mmio: None,
             owned_irq: None,
             cpu_budget_ticks: None,
-            can_inspect_tasks: false,
+            cspace: crate::cap::test_cspace(),
         };
         let mut tasks = [None; MAX_TASKS];
         for (id, slot) in tasks.iter_mut().enumerate().take(3) {
@@ -711,6 +832,26 @@ mod tests {
         tasks[0].as_mut().unwrap().pending_notifications = 1 << 10;
         tasks[1].as_mut().unwrap().state = TaskState::Blocked;
         tasks[1].as_mut().unwrap().waiting = Some(Wait::Send { target: 0 });
+        for handle in [7, 4] {
+            frame.registers[10] = handle;
+            assert!(matches!(
+                crate::ipc::receive_or_notify(&mut tasks, 0, &mut frame),
+                crate::ipc::Action::Continue { woken: None }
+            ));
+            assert_eq!(frame.registers[10], crate::ipc::ERR_INVALID_CAP);
+            assert_eq!(tasks[0].unwrap().pending_notifications, 1 << 10);
+        }
+        tasks[0].as_mut().unwrap().cspace.slots[6] = crate::cap::Capability::new(
+            crate::cap::CapObject::TaskEndpoint(1),
+            crate::cap::CapRights::SEND,
+        );
+        frame.registers[10] = 6;
+        assert!(matches!(
+            crate::ipc::receive_or_notify(&mut tasks, 0, &mut frame),
+            crate::ipc::Action::Continue { woken: None }
+        ));
+        assert_eq!(frame.registers[10], crate::ipc::ERR_PERMISSION_DENIED);
+        assert_eq!(tasks[0].unwrap().pending_notifications, 1 << 10);
         frame.registers[10] = 2;
         assert!(matches!(
             crate::ipc::receive_or_notify(&mut tasks, 0, &mut frame),
@@ -800,7 +941,7 @@ mod tests {
             mmio: None,
             owned_irq: Some(crate::plic::UART_IRQ),
             cpu_budget_ticks: None,
-            can_inspect_tasks: false,
+            cspace: crate::cap::CSpace::EMPTY,
         };
         let mut task = Task::new(0, spec);
         let mut frame = TrapFrame { registers: [0; 32] };
@@ -835,7 +976,7 @@ mod tests {
             mmio: None,
             owned_irq: None,
             cpu_budget_ticks: None,
-            can_inspect_tasks: false,
+            cspace: crate::cap::CSpace::EMPTY,
         };
         for id in 0..MAX_TASKS {
             scheduler.tasks[id] = Some(Task::new(id, spec));
@@ -899,7 +1040,7 @@ mod verification {
             waiting,
             wake_deadline_ticks,
             cpu_budget_ticks: None,
-            can_inspect_tasks: false,
+            cspace: crate::cap::CSpace::EMPTY,
             ticks_used_in_quantum,
             ticks_used: 0,
             pending_notifications: 0,

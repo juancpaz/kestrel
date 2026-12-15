@@ -10,46 +10,52 @@ meaning. IPC copies `a1..a4` verbatim. `ANY = usize::MAX`; in examples below
 |---:|---|---|---|
 | 2 | `SYS_EXIT` | `a0`: exit detail | Does not return to the task. Terminates it with `TaskResult { cause: 0, detail: a0 }`, releases its IRQ if necessary, and wakes affected IPC waiters. |
 | 3 | `SYS_YIELD` | None | With an active scheduler, makes the task ready and selects again by priority and round-robin; `a0` is not set by the syscall. Without an active scheduler it simply returns. |
-| 4 | `SYS_SEND` | `a0`: destination ID; `a1..a4`: payload | `a0 = 0` after a matching receiver accepts the message; otherwise blocks until accepted or the peer terminates. Errors are listed below. |
-| 5 | `SYS_RECV` | `a0`: sender ID or `ANY` | `a0 = sender ID`, `a1..a4 = payload`; otherwise blocks for a matching sender. If `ANY` has no other live task, returns `PEER_GONE`. |
-| 6 | `SYS_WAIT_NOTIFY` | None | Returns the nonzero pending mask in `a0` and clears it, or blocks until an IRQ notification can be delivered. |
-| 7 | `SYS_ACK_IRQ` | `a0`: IRQ number | `a0 = 0` and the PLIC claim is completed only when this task owns that IRQ and it is in flight. Otherwise returns `INVALID`. |
-| 8 | `SYS_RECV_OR_NOTIFY` | `a0`: sender ID or `ANY` | A pending notification takes precedence: `a0 = MAX`, `a1 = mask`, and the mask is cleared. Otherwise behaves like receive and returns the sender and payload, or blocks for either event. Unlike ordinary receive, `ANY` with no live peer waits for a possible notification. |
+| 4 | `SYS_SEND` | `a0`: destination capability; `a1..a4`: payload | Requires `SEND`; returns zero after a matching receiver accepts the message, or blocks until acceptance or peer termination. |
+| 5 | `SYS_RECV` | `a0`: sender capability or `ANY` | Requires `RECV` for the sender. Returns a caller-local sender capability handle in `a0`, payload in `a1..a4`, or blocks. `ANY` accepts only senders for which the caller has `RECV`; without any live authorized peer it returns `PEER_GONE`. |
+| 6 | `SYS_WAIT_NOTIFY` | `a0`: IRQ capability | Requires `IRQ_CLAIM` for the caller's owned IRQ; returns and clears a pending mask or blocks. |
+| 7 | `SYS_ACK_IRQ` | `a0`: IRQ capability | Requires `IRQ_CLAIM`; returns zero and completes the claim only when the caller owns that IRQ and it is in flight. |
+| 8 | `SYS_RECV_OR_NOTIFY` | `a0`: sender capability or `ANY`; `a1`: IRQ capability | Validates the IRQ capability and ownership and any specified sender capability first. A pending notification then takes precedence (`a0 = MAX`, `a1 = mask`); otherwise receives from an authorized sender or waits for either event. |
 | 9 | `SYS_GET_TICKS` | None | Returns the platform's monotonic `timer_now_ticks()` counter. RV64 returns all 64 bits in `a0`; RV32 returns the low 32 bits in `a0` and high 32 bits in `a1`. This syscall does not require an active scheduler. |
 | 10 | `SYS_SLEEP_MS` | `a0`: duration in milliseconds | With an active scheduler, `a0 = 0` yields without blocking; a positive duration blocks until its timer deadline and then returns `a0 = 0`. An unrepresentable duration or deadline returns `INVALID` without blocking. Without an active scheduler it returns `UNAVAILABLE`. |
-| 11 | `SYS_TASK_INFO` | `a0`: task slot; `a1`: writable output address | For an authorized diagnostic task, copies the fixed `TaskSnapshot` described below and returns `0`. |
+| 11 | `SYS_TASK_INFO` | `a0`: task slot; `a1`: writable output address; `a2`: SysInfo capability | Requires `SYSINFO` and copies the fixed `TaskSnapshot` described below. |
+| 12 | `SYS_CAP_GRANT` | `a0`: source capability; `a1`: destination endpoint capability; `a2`: requested rights mask | Requires `GRANT` on the source and `SEND` on the destination endpoint. Copies the source object with `requested & source` rights into the first free destination slot and returns its local handle. Returns `PEER_GONE` for a terminated destination, `CAP_SPACE_FULL` if no slot is free. |
 
-Syscalls 4–8, 10 and 11 require an active scheduler; otherwise they return
+Syscalls 4–8 and 10–12 require an active scheduler; otherwise they return
 `UNAVAILABLE` in `a0`. For a positive sleep, milliseconds are converted to
 platform ticks using `ceil(ms * timer_freq_hz() / 1000)` and added to
 `timer_now_ticks()` with checked arithmetic. A conversion or addition overflow
 returns `INVALID`. Zero milliseconds is equivalent to `SYS_YIELD` and never
 sets a timer wait deadline. A specific peer for send or receive must be
-another existing task.
-For receive-or-notify, a pending notification is returned before the sender
-filter is checked, even if that filter is invalid.
+another existing task. For receive-or-notify, the IRQ capability is checked
+before pending notifications, as is any specific sender capability and its
+`RECV` right. A pending notification takes precedence over checking whether
+the authorized sender is a live peer.
 
 ## Error values in `a0`
 
 **REQ-SYS-002.**
 | Value | Name | When returned |
 |---|---|---|
-| `MAX` | `INVALID` | Send or ordinary receive names self, an out-of-range ID, or an unused slot; ACK names an IRQ not owned by the caller or not in flight; sleep duration conversion or deadline arithmetic overflows. |
-| `MAX - 1` | `PEER_GONE` | A specified peer is terminated, or a blocked IPC wait is woken due to peer termination; ordinary receive with `ANY` has no other live peer. |
-| `MAX - 2` | `UNAVAILABLE` | A syscall numbered 4–8, 10 or 11 is invoked outside an active scheduler. |
-| `MAX - 3` | `COMBINED_INVALID` | Receive-or-notify has no pending notification and its sender filter names self, an out-of-range ID, or an unused slot. |
+| `MAX` | `INVALID` | Endpoint names self or an absent task; IRQ is not owned or in flight; invalid sleep duration. |
+| `MAX - 1` | `PEER_GONE` | A specified peer is terminated, or a blocked IPC wait is woken due to peer termination; ordinary receive with `ANY` has no live authorized peer. |
+| `MAX - 2` | `UNAVAILABLE` | A syscall numbered 4–8 or 10–12 is invoked outside an active scheduler. |
+| `MAX - 3` | `CAP_SPACE_FULL` | A capability grant has no free destination slot. |
 | `MAX - 4` | `NOT_FOUND` | `SYS_TASK_INFO` names an unoccupied slot. |
-| `MAX - 5` | `DENIED` | The caller lacks the task-inspection capability. |
+| `MAX - 5` | `ERR_PERMISSION_DENIED` | A valid capability lacks a required right. |
+| `MAX - 6` | `ERR_INVALID_CAP` | The handle is out of range, empty, or references the wrong object type. |
 
 For `SYS_RECV_OR_NOTIFY`, `MAX` is the notification discriminator, not
-`INVALID`; the mask is in `a1`. Error returns do not define payload registers.
+`INVALID`; the mask is in `a1`. For this combined syscall, an invalid endpoint
+or IRQ ownership uses `MAX - 3` to keep the notification discriminator
+unambiguous; invalid capabilities still return `ERR_INVALID_CAP`. Error
+returns do not define payload registers.
 Notification masks and error values must be interpreted according to the
 specific syscall.
 
 ## Task introspection
 
-**REQ-SYS-004.** `SYS_TASK_INFO` is available only to tasks whose kernel-side
-`TaskSpec` explicitly grants task inspection. The kernel checks authorization
+**REQ-SYS-004.** `SYS_TASK_INFO` is available only to tasks whose CSpace
+contains the presented `SysInfo` capability with `SYSINFO`. The kernel checks authorization
 before the index or output address. An index at least `MAX_TASKS` returns
 `INVALID`; an unoccupied slot returns `NOT_FOUND`. Terminated tasks remain
 occupied. A destination whose entire snapshot does not fit in the caller's
