@@ -1,64 +1,116 @@
 # Kestrel
 
-Kestrel is a small RISC-V bare-metal microkernel for QEMU `virt` and an
-experimental Raspberry Pi Pico 2 (RP2350 Hazard3) build. It is
-`no_std`, has no heap allocator or external crate dependencies, and runs its
-kernel in M-mode and linked tasks in U-mode. PMP separates task memory and
-enforces W^X; a timer supports preemption, sleeping and optional quantum-based
-CPU budgets. Kernel-owned per-task capability spaces authorize IPC,
-notifications, introspection and attenuated delegation. `PlatformHal`
-isolates the platform device operations, with board-specific linker, PMP and
-UART implementations. RV64 and RV32 are supported build targets. The RP2350
-image has not been validated on physical hardware.
+Kestrel is a bare-metal RISC-V microkernel written in Rust. It targets
+`RV64GC` and `RV32IMAC`, runs on QEMU `virt`, and includes an experimental
+RP2350 (Raspberry Pi Pico 2) Hazard3 port. The kernel and user services use
+`#![no_std]`, contain no heap allocator, and have no external crate
+dependencies.
+
+## Architecture
 
 ```text
-  U-mode   +----------------+  IPC / notifications  +----------------+
-           | User task      | <--------------------> | UART server    |
-           | private RW     |                       | private RW/MMIO|
-           +-------+--------+                       +-------+--------+
-                   | ecall / traps                          |
-  ================ PMP and privilege boundary ========================
-  M-mode   +---------------------------------------------------------+
-           | Scheduler | IPC | trap handling | PMP | timer / PLIC   |
-           +-----------------------------+---------------------------+
-                                         | PlatformHal
-           +-----------------------------v---------------------------+
-           | QEMU virt or RP2350: timer, IRQ controller and UART     |
-           +---------------------------------------------------------+
+U-mode
++----------------------+    ecall / IPC / notifications
+| kestrel-sh           |<--------------------------------+
+| uart                |                                  |
+| gpio_server         |                                  |
++----------+-----------+                                  |
+           | PMP-isolated private memory                 |
+===========|==============================================|====
+M-mode     |                                              |
++----------v----------------------------------------------+--+
+| Scheduler | CSpace | trap/PMP control | IPC | timer/PLIC   |
++--------------------------+-------------------------------+
+                           | PlatformHal
+           +---------------+---------------+
+           | QEMU virt      | RP2350      |
+           +-------------------------------+
 ```
 
-The [architecture specifications](specs/architecture.md),
-[traceability matrix](specs/traceability.md), and
-[safety manual](docs/safety-manual.md) state the implemented contracts,
-evidence and limitations. The project is not certified.
+### Security
 
-## Interactive shell
+- **PMP spatial isolation:** QEMU uses `TOR`; RP2350 uses `NAPOT-32B`. Task
+  regions are private, writeable memory is separate from executable memory,
+  and kernel addresses are not exposed through diagnostic snapshots.
+- **Capability access control:** a seL4-style `CSpace` attenuates IPC,
+  notification, reboot and `SYSINFO` rights. Empty slots and unauthorized
+  callers are rejected explicitly.
+- **Temporal determinism:** tasks have `SYS_SLEEP_MS` support and an enforced
+  CPU-budget quantum; preemption and timer behavior remain platform-owned.
+- **Panic-free kernel interfaces:** ABI paths validate PMP ranges, capability
+  rights and platform support before copying data or performing device calls.
+- **Formal verification:** Kani model-checking harnesses verify bounded
+  scheduler and memory-relevant properties. QEMU tests and host builds cover
+  the implementation; neither replaces target-hardware validation.
 
-`make run` starts `kestrel-sh` on the QEMU console. Enter `help`, `ps`,
-`ticks`, `sleep <ms>`, or `fault`. The fault demonstration is one-shot and
-terminates an isolated task; the shell remains available. Tick values are
-hexadecimal; the `ps` counter records scheduler quanta, not precise CPU time.
-Use QEMU's `Ctrl-A`, then `X`, to exit.
-The experimental RP2350 image uses UART0 on GPIO0 (TX) and GPIO1 (RX) at
-115200 baud, 8N1; it does not provide a USB console.
+## User mode
 
-## Verification
+`kestrel-sh` is an interactive U-mode console with:
 
-Install Rust via rustup, QEMU's RISC-V system emulators, GNU Make, Python 3 and
-[Kani](https://model-checking.github.io/kani/install-guide.html). Rustup uses
-the toolchain, components and targets pinned in `rust-toolchain.toml`; Kani
-manages its own verification toolchain.
+```text
+help  ps  ticks  sleep <ms>  sysinfo  caps  pmp
+led  fault  bootsel
+```
+
+`uart` and `gpio_server` run as isolated user-space servers rather than inside
+the kernel. They communicate through IPC and notification mechanisms protected
+by CSpace capabilities.
+
+## Run in QEMU
+
+Install Rust through rustup, QEMU RISC-V, GNU Make and Python 3. The pinned
+Rust toolchain and targets are declared in `rust-toolchain.toml`.
 
 | Command | Purpose |
 |---|---|
-| `make test` | Run the RV64 custom integration suite and interactive UART shell test in QEMU, with three-second emulator timeouts. |
-| `make run` | Run the RV64 demonstration in QEMU. For automated use, run `timeout 3s make run`. |
-| `make check-rv32` | Compile for RV32; this is not an RV32 execution test. |
-| `make build-rp2350` / `make check-rp2350` | Build the Pico 2 RV32 ELF and `target/kestrel-rp2350.uf2`; physical boot is not tested. |
-| `make lint` | Run Clippy on QEMU RV64/RV32 test builds and the RP2350 build, with warnings denied. |
-| `make verify` | Run the Kani bounded model-checking harnesses on the host model. |
-| `make audit` | Run formatting, lint, integration, RV32 and RP2350 builds, UF2 tests and Kani checks; write the evidence report only on success. |
+| `make test` | Run integration and interactive UART tests under QEMU. |
+| `make run` | Boot the RV64 kernel and open `kestrel-sh`. |
+| `make audit` | Run formatting, lint, tests, RV32/RP2350 builds, UF2 checks and Kani verification. |
+| `make build-rp2350` | Build the RP2350 ELF and `target/kestrel-rp2350.uf2`. |
 
-QEMU tests cover selected examples; Kani checks only the properties and
-assumptions of its harnesses. Neither replaces testing on target hardware or an
-independent certification assessment.
+For an automated QEMU session:
+
+```sh
+timeout 3s make run
+```
+
+Exit QEMU manually with `Ctrl-A`, then `X`.
+
+## Raspberry Pi Pico 2 (RP2350)
+
+Build the UF2 image:
+
+```sh
+make build-rp2350
+```
+
+The UART console is exposed at 115200 baud, 8N1:
+
+| Pico 2 | UART |
+|---|---|
+| GP0 | UART TX |
+| GP1 | UART RX |
+| GND | Common ground |
+
+Connect GP0 to the host receiver and GP1 to the host transmitter. The RP2350
+image is not yet validated on physical hardware. `bootsel` uses the RP2350 ROM
+BOOTSEL service and is platform-unsupported on QEMU.
+
+## Specifications and verification
+
+- [Architecture](specs/architecture.md)
+- [Syscalls](specs/syscalls.md)
+- [PMP memory model](specs/memory-pmp.md)
+- [Traceability](specs/traceability.md)
+- [Safety manual](docs/safety-manual.md)
+
+`make audit` writes `target/audit-report.md` only after all verification stages
+succeed. Tests cover selected behavior and Kani proves only its modeled
+properties; neither constitutes certification or a substitute for independent
+hardware and security assessment.
+
+## License
+
+Licensed under either the MIT License or the Apache License, Version 2.0, at
+your option. See [LICENSE](LICENSE), [LICENSE-MIT](LICENSE-MIT), and
+[LICENSE-APACHE](LICENSE-APACHE).

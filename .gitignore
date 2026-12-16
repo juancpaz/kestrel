@@ -5,6 +5,19 @@
 __pycache__/
 *.py[cod]
 
+# Local logs and temporary build output.
+*.log
+/tmp/
+
+# Personal environment and editor state.
+.env
+.env.*
+.direnv/
+.idea/
+.vscode/
+*.swp
+*.swo
+
 # Operating system metadata.
 .DS_Store
 Thumbs.db
