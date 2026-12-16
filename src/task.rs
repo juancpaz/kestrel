@@ -65,6 +65,7 @@ pub struct TaskSnapshot {
     pub ticks_used: u64,
     pub wake_deadline_ticks: u64,
     pub pmp_region_count: u64,
+    pub hart_id: u64,
 }
 
 #[derive(Clone, Copy, Debug)]

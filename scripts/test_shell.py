@@ -66,7 +66,8 @@ def main():
         if (b"ARCH        RV64" not in output
                 or b"PLATFORM    QEMU" not in output
                 or b"PMP         TOR" not in output
-                or not re.search(rb"TIMER_HZ    0000000000989680", output)):
+                or not re.search(rb"TIMER_HZ    0000000000989680", output)
+                or b"Harts: 2/2 active" not in output):
             raise RuntimeError("sysinfo did not report the QEMU system configuration")
         output = command_output(b"caps\n")
         if (b"Endpoint" not in output or b"Fault" not in output
@@ -98,9 +99,12 @@ def main():
         output = command_output(b"led off\n")
         if b"LED off" not in output:
             raise RuntimeError("LED off command did not update the simulated state")
+        ps_harts = set()
         output = command_output(b"ps\n")
-        if not re.search(rb"1 Running [0-9a-f]{16} [0-9a-f]{16}", output):
-            raise RuntimeError("ps did not report the running shell")
+        if (b"ID STATE HART PRIORITY(hex) TICKS(hex)" not in output
+                or not re.search(rb"1 Running [01] [0-9a-f]{16} [0-9a-f]{16}", output)):
+            raise RuntimeError("ps did not report the running shell's hart")
+        ps_harts.update(re.findall(rb"(?m)^\d+ Running ([01]) ", output))
         output = command_output(b"ticks\n")
         if not re.search(rb"ticks 0x[0-9a-f]{16}", output):
             raise RuntimeError("ticks did not report a 64-bit counter")
@@ -109,8 +113,18 @@ def main():
                 or b"fault task Terminated" not in output):
             raise RuntimeError("fault did not produce and report an isolated PMP exception")
         output = command_output(b"ps\n")
-        if not re.search(rb"2 Terminated [0-9a-f]{16} [0-9a-f]{16}", output):
+        if (not re.search(rb"2 Terminated - [0-9a-f]{16} [0-9a-f]{16}", output)):
             raise RuntimeError("ps did not report the terminated fault task")
+        ps_harts.update(re.findall(rb"(?m)^\d+ Running ([01]) ", output))
+        if ps_harts != {b"0", b"1"}:
+            for _ in range(16):
+                command_output(b"sleep 1\n")
+                output = command_output(b"ps\n")
+                ps_harts.update(re.findall(rb"(?m)^\d+ Running ([01]) ", output))
+                if ps_harts == {b"0", b"1"}:
+                    break
+            if ps_harts != {b"0", b"1"}:
+                raise RuntimeError("ps did not observe running tasks on both harts")
         output = command_output(b"sleep 1\n")
         times = re.findall(rb"(?:before|after ) 0x([0-9a-f]{16})", output)
         if len(times) != 2 or int(times[1], 16) < int(times[0], 16):

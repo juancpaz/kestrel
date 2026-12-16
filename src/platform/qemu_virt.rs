@@ -107,13 +107,14 @@ impl PlatformHal for QemuVirt {
     }
 
     #[cfg(not(test))]
-    fn start_secondary() {
+    fn start_secondary() -> bool {
         // SAFETY: MSIP for hart 1 is the aligned CLINT software-interrupt
         // register; hart 0 releases the secondary only after shared state is ready.
         unsafe {
             write_volatile((MSIP + 4) as *mut u32, 1);
             asm!("fence iorw, iorw");
         }
+        true
     }
 
     fn send_ipi(hart: usize) {

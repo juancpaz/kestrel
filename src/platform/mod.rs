@@ -28,6 +28,8 @@ pub struct SystemInfo {
     pub max_tasks: u64,
     pub syscall_abi_version: u64,
     pub shell_protocol_version: u64,
+    pub active_harts: u64,
+    pub max_harts: u64,
 }
 
 pub trait PlatformHal {
@@ -47,7 +49,7 @@ pub trait PlatformHal {
     fn timer_set_next_ticks(hart: usize, deadline: u64);
     fn timer_freq_hz() -> u64;
     #[cfg(not(test))]
-    fn start_secondary();
+    fn start_secondary() -> bool;
     fn send_ipi(hart: usize);
     fn clear_ipi(hart: usize);
     fn irq_init();

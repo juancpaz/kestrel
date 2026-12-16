@@ -29,7 +29,7 @@ mod platform {
         const UART_BASE: usize;
         const UART_SIZE: usize;
         #[cfg(not(test))]
-        fn start_secondary();
+        fn start_secondary() -> bool;
         fn send_ipi(hart: usize);
         fn clear_ipi(hart: usize);
         #[cfg(test)]
@@ -43,7 +43,9 @@ mod platform {
         const UART_BASE: usize = 0;
         const UART_SIZE: usize = 8;
         #[cfg(not(test))]
-        fn start_secondary() {}
+        fn start_secondary() -> bool {
+            false
+        }
         fn send_ipi(_hart: usize) {}
         fn clear_ipi(_hart: usize) {}
         #[cfg(test)]

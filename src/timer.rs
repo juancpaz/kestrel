@@ -5,6 +5,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::platform::{Platform, PlatformHal};
 const MTIE: usize = 1 << 7;
+const MSIE: usize = 1 << 3;
 const MIE: usize = 1 << 3;
 
 static TICKS: AtomicUsize = AtomicUsize::new(0);
@@ -62,7 +63,7 @@ pub fn init_hart(hart: usize) {
     // SAFETY: The timer and per-hart trap vector are initialized before
     // enabling these M-mode interrupt bits on the current hart.
     unsafe {
-        asm!("csrs mie, {}", in(reg) MTIE);
+        asm!("csrs mie, {}", in(reg) (MTIE | MSIE));
         asm!("csrs mstatus, {}", in(reg) MIE);
     }
 }

@@ -483,6 +483,7 @@ pub fn task_info(frame: &mut TrapFrame) -> bool {
             ticks_used: task.ticks_used,
             wake_deadline_ticks: task.wake_deadline_ticks.unwrap_or(0),
             pmp_region_count: 2 + u64::from(task.mmio.is_some()),
+            hart_id: task.running_hart.map_or(u64::MAX, |owner| owner as u64),
         };
         // SAFETY: The checked range lies entirely in the current task's
         // linker-reserved RAM, disjoint from kernel state; interrupts are
@@ -525,8 +526,10 @@ pub fn sysinfo(frame: &mut TrapFrame) {
             pmp_mode: Platform::PMP_MODE,
             timer_frequency_hz: Platform::timer_freq_hz(),
             max_tasks: MAX_TASKS as u64,
-            syscall_abi_version: 1,
-            shell_protocol_version: 1,
+            syscall_abi_version: 2,
+            shell_protocol_version: 2,
+            active_harts: crate::cpu::active_harts() as u64,
+            max_harts: crate::cpu::MAX_HARTS as u64,
         };
         // SAFETY: The entire unaligned destination is inside the current
         // task's private writable RAM; the fixed snapshot contains no pointers.
@@ -828,6 +831,7 @@ pub fn run_smp(specs: &[TaskSpec]) -> ! {
     assert!(!active(), "scheduler is already active");
     crate::trap::assert_ready();
     crate::pmp::activate(0, None);
+    cpu::mark_active(0);
     with_state(|state| {
         *state = Scheduler::new();
         for (id, spec) in specs.iter().copied().enumerate() {
@@ -845,9 +849,20 @@ pub fn run_smp(specs: &[TaskSpec]) -> ! {
         }
     }
     if Platform::SMP_SUPPORTED {
-        Platform::start_secondary();
-        while !cpu::has_started_task(1) {
-            core::hint::spin_loop();
+        let launched = Platform::start_secondary();
+        let mut started = false;
+        if launched {
+            for _ in 0..10_000_000 {
+                if cpu::has_started_task(1) {
+                    started = true;
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+        }
+        if !started {
+            SMP_RUNNING.store(false, Ordering::Release);
+            crate::println!("secondary hart startup timed out; continuing on hart 0");
         }
     }
     run_hart(0)
@@ -863,6 +878,7 @@ pub fn run_secondary() -> ! {
     );
     crate::trap::assert_ready();
     crate::timer::init_hart(hart);
+    crate::cpu::mark_active(hart);
     let (_, deadline) = crate::timer::start_scheduler_timer(hart);
     with_state(|state| state.quantum_deadline_ticks[hart] = deadline);
     run_hart(hart)

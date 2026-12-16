@@ -39,9 +39,9 @@ On `platform-qemu`, hart 0 initializes shared kernel state before releasing hart
 establishes its own stack and `gp`, clears and acknowledges its software
 interrupt, initializes its trap stack and PMP CSRs, then joins scheduling.
 Hart 0 and hart 1 each program their own PMP context before returning to U-mode.
-Only the QEMU `virt` platform promises this secondary-hart startup protocol;
-other platforms may keep hart 1 parked until they provide a documented bring-up
-implementation.
+Each platform that supports two harts must release hart 1 only after shared
+kernel state is ready and must initialize its independent per-hart state before
+it joins scheduling.
 
 **REQ-SMP-004.**
 When a hart returns from U-mode to its idle scheduler loop and later selects a
@@ -60,6 +60,13 @@ through a context switch. The serving-ticket release uses Release ordering and
 acquisition observes it with Acquire ordering; `try_lock` succeeds only when
 there are no queued owners.
 
+**REQ-SMP-006.**
+`SystemInfo.active_harts` is the number of harts whose `PerCpu` state has been
+initialized and registered with the scheduler; `max_harts` is `MAX_HARTS` (2).
+The active count reflects successful startup, not platform capability. A
+secondary-hart startup timeout leaves that hart inactive and must not prevent
+the primary hart from scheduling.
+
 The normal boot starts the IRQ-owning UART server, an interactive shell, a
 fault demonstration task and `gpio_server` in U-mode. The shell has
 task-inspection, UART endpoint, fault-trigger and GPIO endpoint capabilities
@@ -72,8 +79,9 @@ platform's polling console.
 without heap allocation, echoes input and supports backspace, carriage return
 and line feed. `help`, `ps`, `ticks`, `sleep <ms>`, `fault`, `sysinfo`,
 `caps`, `pmp`, and `bootsel` are built in. `ps` uses only `SYS_TASK_INFO`;
-`ticks` and `sleep` use the time syscalls. Malformed or overflowing sleep
-arguments are rejected without sleeping.
+`ps` reports the owning hart for `Running` tasks and `-` otherwise; `sysinfo`
+reports active and maximum harts. `ticks` and `sleep` use the time syscalls.
+Malformed or overflowing sleep arguments are rejected without sleeping.
 
 **REQ-SHELL-003.** `kestrel-sh` implements `led on`, `led off`, `led toggle`
 and `led status` as synchronous IPC requests to `gpio_server`. Its initial
@@ -176,6 +184,18 @@ Hazard3 hardwires `mtval` to zero, so access-fault reports cannot identify the
 faulting address on this board.
 Hardware reference: [RP2350 datasheet](https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf),
 sections 3.8, 3.9 and 5.9.
+
+**REQ-RP2350-001.**
+After the primary hart has initialized shared scheduler state, the BSP starts
+Hazard3 Core 1 through the SIO multicore FIFO (`FIFO_ST`, `FIFO_WR`, and
+`FIFO_RD` at `0xd0000050..0xd000005c`). It sends the boot ROM sequence
+`0, 0, 1, vector_table, sp_core1, entry_core1`; after every word it issues
+`SEV` and waits for the matching FIFO echo. FIFO polling has a deterministic
+finite bound. A missing FIFO response leaves Core 1 inactive and does not
+block primary-hart scheduling indefinitely. The entry is `_start_secondary`.
+Core 1 initializes its own stack, `gp`, `mscratch` exception stack, machine
+timer comparator, interrupt enables, and NAPOT-32B PMP CSRs in M-mode before
+registering its `PerCpu` state and joining the shared scheduler.
 
 **REQ-ARCH-002.**
 `src/platform/mod.rs` selects `QemuVirt` or `Rp2350` as `Platform` and defines

@@ -6,6 +6,10 @@ use super::PlatformHal;
 
 const UART: usize = 0x4007_0000;
 const SIO: usize = 0xd000_0000;
+const FIFO_ST: usize = SIO + 0x50;
+const FIFO_WR: usize = SIO + 0x54;
+const FIFO_RD: usize = SIO + 0x58;
+const RISCV_SOFTIRQ: usize = SIO + 0x1a4;
 const GPIO25_CTRL: usize = 0x4002_80cc;
 const GPIO25_PAD: usize = 0x4003_8068;
 const GPIO25_MASK: u32 = 1 << 25;
@@ -16,6 +20,60 @@ const ROM_TABLE_LOOKUP_ENTRY: usize = 0x7dfa;
 const ROM_FUNC_REBOOT: u32 = 0x4252;
 const ROM_FUNC_RISCV: u32 = 1;
 const REBOOT_BOOTSEL_NO_RETURN: u32 = 0x102;
+const FIFO_READY: u32 = 1 << 1;
+const FIFO_VALID: u32 = 1;
+const FIFO_TIMEOUT_POLLS: usize = 100_000;
+const CORE_STACK_SIZE: usize = 64 * 1024;
+
+extern "C" {
+    fn _start_secondary();
+    fn trap_vector();
+    static _stack_top: u8;
+}
+
+fn fifo_exchange(word: u32) -> bool {
+    let mut sent = false;
+    for _ in 0..FIFO_TIMEOUT_POLLS {
+        if read32(FIFO_ST) & FIFO_READY != 0 {
+            write32(FIFO_WR, word);
+            // SAFETY: Hazard3 implements the SDK SEV primitive as
+            // `slt x0, x0, x1`; operands and memory are not accessed.
+            unsafe {
+                asm!("fence iorw, iorw");
+                asm!("slt x0, x0, x1");
+            }
+            sent = true;
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    if !sent {
+        return false;
+    }
+    for _ in 0..FIFO_TIMEOUT_POLLS {
+        if read32(FIFO_ST) & FIFO_VALID != 0 {
+            return read32(FIFO_RD) == word;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
+fn launch_secondary_hart() -> bool {
+    let stack_top = core::ptr::addr_of!(_stack_top) as usize;
+    let sp_core1 = stack_top - CORE_STACK_SIZE;
+    let vector_table = trap_vector as *const () as usize;
+    let entry_core1 = _start_secondary as *const () as usize;
+    let sequence = [
+        0,
+        0,
+        1,
+        vector_table as u32,
+        sp_core1 as u32,
+        entry_core1 as u32,
+    ];
+    sequence.into_iter().all(fifo_exchange)
+}
 
 pub struct Rp2350;
 
@@ -27,6 +85,8 @@ fn read32(address: usize) -> u32 {
             | 0x4001_0044
             | 0x4002_0008
             | 0x4007_0018
+            | 0xd000_0050
+            | 0xd000_0058
             | 0xd000_01b0
             | 0xd000_01b4
             | 0xd000_01b8
@@ -59,6 +119,7 @@ fn write32(address: usize, value: u32) {
             | 0xd000_0018
             | 0xd000_001c
             | 0xd000_0024
+            | 0xd000_0054
             | 0x4007_0000
             | 0x4007_0024
             | 0x4007_0028
@@ -86,7 +147,7 @@ fn read_counter(address: usize) -> u64 {
 
 impl PlatformHal for Rp2350 {
     #[cfg(not(test))]
-    const SMP_SUPPORTED: bool = false;
+    const SMP_SUPPORTED: bool = true;
     const UART_BASE: usize = UART;
     const UART_IRQ: u32 = UART_IRQ;
     const UART_SIZE: usize = 128;
@@ -127,7 +188,7 @@ impl PlatformHal for Rp2350 {
         write32(UART + 0x44, 0x7ff);
         write32(UART + 0x38, 0);
         write32(UART + 0x30, 0x301);
-        write32(SIO + 0x1a4, 3);
+        write32(RISCV_SOFTIRQ, 0x300);
     }
 
     fn debug_putc(byte: u8) {
@@ -141,12 +202,12 @@ impl PlatformHal for Rp2350 {
 
     #[cfg(test)]
     fn timer_deadline_ticks(hart: usize) -> u64 {
-        assert_eq!(hart, 0);
+        assert!(hart < crate::cpu::MAX_HARTS);
         read_counter(MTIMECMP)
     }
 
     fn timer_set_next_ticks(hart: usize, deadline: u64) {
-        assert_eq!(hart, 0);
+        assert!(hart < crate::cpu::MAX_HARTS);
         write32(MTIMECMP, u32::MAX);
         write32(MTIMECMP + 4, (deadline >> 32) as u32);
         write32(MTIMECMP, deadline as u32);
@@ -157,14 +218,18 @@ impl PlatformHal for Rp2350 {
     }
 
     #[cfg(not(test))]
-    fn start_secondary() {}
+    fn start_secondary() -> bool {
+        launch_secondary_hart()
+    }
 
     fn send_ipi(hart: usize) {
-        assert_eq!(hart, 0);
+        assert!(hart < crate::cpu::MAX_HARTS);
+        write32(RISCV_SOFTIRQ, 1 << hart);
     }
 
     fn clear_ipi(hart: usize) {
-        assert_eq!(hart, 0);
+        assert!(hart < crate::cpu::MAX_HARTS);
+        write32(RISCV_SOFTIRQ, 1 << (hart + 8));
     }
 
     fn irq_init() {

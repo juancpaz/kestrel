@@ -64,6 +64,12 @@ private task mapping is never inferred from the other hart's PMP state. A
 context switch may not return to U-mode until the current hart's PMP state
 matches its exclusively assigned `Running` task.
 
+**REQ-RP2350-002.**
+Hazard3 Core 1 initializes its own NAPOT-32B PMP entries in M-mode before
+joining scheduling. Each hart programs its own PMP CSRs on every task switch;
+the shared code, private task RAM, optional MMIO grant, and catch-all deny
+layout are independently installed and verified on that hart.
+
 **REQ-PMP-003.** At scheduler setup, an MMIO grant must have a power-of-two
 size, be aligned to its size, not overflow, and not overlap another task's
 grant. A task has at most one grant. QEMU requires at least eight bytes and an

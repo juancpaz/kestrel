@@ -23,7 +23,7 @@ accounting state and are not substituted for that ABI value.
 | 8 | `SYS_RECV_OR_NOTIFY` | `a0`: sender capability or `ANY`; `a1`: IRQ capability | Validates the IRQ capability and ownership and any specified sender capability first. A pending notification then takes precedence (`a0 = MAX`, `a1 = mask` on RV64; on RV32 `a1` and `a2` hold the low and high halves); otherwise receives from an authorized sender or waits for either event. |
 | 9 | `SYS_GET_TICKS` | None | Returns the platform's monotonic `timer_now_ticks()` counter. RV64 returns all 64 bits in `a0`; RV32 returns the low 32 bits in `a0` and high 32 bits in `a1`. This syscall does not require an active scheduler. |
 | 10 | `SYS_SLEEP_MS` | `a0`: duration in milliseconds | With an active scheduler, `a0 = 0` yields without blocking; a positive duration blocks until its timer deadline and then returns `a0 = 0`. An unrepresentable duration or deadline returns `INVALID` without blocking. Without an active scheduler it returns `UNAVAILABLE`. |
-| 11 | `SYS_TASK_INFO` | `a0`: task slot; `a1`: writable output address; `a2`: SysInfo capability | Requires `SYSINFO` and copies the fixed `TaskSnapshot` described below. |
+| 11 | `SYS_TASK_INFO` | `a0`: task slot; `a1`: writable output address; `a2`: SysInfo capability | Requires `SYSINFO` and copies the fixed `TaskSnapshot` described below, including the owning hart or `MAX` when the task is not running. |
 | 12 | `SYS_CAP_GRANT` | `a0`: source capability; `a1`: destination endpoint capability; `a2`: requested rights mask | Requires `GRANT` on the source and `SEND` on the destination endpoint. Copies the source object with `requested & source` rights into the first free destination slot and returns its local handle. Returns `PEER_GONE` for a terminated destination, `CAP_SPACE_FULL` if no slot is free. |
 | 13 | `SYS_SYSINFO` | `a0`: writable output address | Requires a `SysInfo` capability with `SYSINFO` in the caller's CSpace. Copies the fixed `SystemInfo`; an invalid output range returns `INVALID` without writing. |
 | 14 | `SYS_CAP_INFO` | `a0`: caller CSpace slot; `a1`: writable output address | Requires `SYSINFO`. Copies the fixed `CapSnapshot` for an occupied slot; an out-of-range slot returns `INVALID`, an empty slot returns `ERR_INVALID_CAP`, and an invalid output range returns `INVALID` without writing. |
@@ -44,11 +44,15 @@ the authorized sender is a live peer.
 **REQ-SYS-005.** `SYS_SYSINFO` locates authorization in the caller's own
 kernel-resident CSpace; it does not accept a capability handle from the task.
 The output range must fit wholly within the caller's private writable RAM.
-`SystemInfo` is `#[repr(C)]` with seven consecutive `u64` fields in this
+`SystemInfo` is `#[repr(C)]` with nine consecutive `u64` fields in this
 order: `architecture` (32 or 64), `platform` (1 QEMU, 2 RP2350), `pmp_mode`
 (1 TOR, 2 NAPOT with 32-byte minimum granularity), `timer_frequency_hz`,
 `max_tasks`, `syscall_abi_version`, and `shell_protocol_version`. Both
-protocol versions are 1. The copy may be unaligned and contains no pointers.
+protocol versions are 2. The final fields are `active_harts` (the number of
+initialized `PerCpu` records registered with the scheduler) and `max_harts`
+(`MAX_HARTS`, currently 2). The copy may be unaligned and contains no pointers.
+The structure remains a fixed-size ABI record; callers must use the reported
+ABI version when interpreting its layout.
 
 **REQ-SYS-006.** `SYS_CAP_INFO` requires a `SysInfo` object carrying
 `SYSINFO` in the caller's CSpace before inspecting the requested slot or
@@ -129,9 +133,11 @@ caller as a store access violation with cause 7 and the destination as detail.
 MMIO grants and other tasks' memory are never valid destinations. The copy
 may be unaligned and exposes no kernel pointers or saved registers.
 
-The `#[repr(C)]` snapshot consists of six consecutive `u64` fields in this
+The `#[repr(C)]` snapshot consists of seven consecutive `u64` fields in this
 order: `id`, `state`, `priority`, `ticks_used`, `wake_deadline_ticks`,
-`pmp_region_count`. State is 0 Ready, 1 Running, 2 Blocked, or 3 Terminated.
+`pmp_region_count`, and `hart_id`. State is 0 Ready, 1 Running, 2 Blocked, or 3
+Terminated. `hart_id` is 0 or 1 for a Running task and `MAX` for every other
+state.
 `ticks_used` counts scheduler quantum expirations while the task was running,
 not elapsed hardware ticks or precise CPU time; it saturates at `u64::MAX`.
 The deadline is zero when absent. The region count includes shared code,

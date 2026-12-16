@@ -220,6 +220,18 @@ shell_task:
     la a0, .Lsh_shell_version_label
     li a1, 48
     jal ra, .Lsh_print_field
+    la a0, .Lsh_harts_label
+    jal ra, .Lsh_puts
+    lw t0, 56(s2)
+    addi a0, t0, 48
+    jal ra, .Lsh_putc
+    li a0, 47
+    jal ra, .Lsh_putc
+    lw t0, 64(s2)
+    addi a0, t0, 48
+    jal ra, .Lsh_putc
+    la a0, .Lsh_harts_active_text
+    jal ra, .Lsh_puts
     j .Lsh_done
 .Lsh_caps:
     la a0, .Lsh_caps_header
@@ -425,6 +437,17 @@ shell_task:
     la a0, .Lsh_blocked
 .Lsh_state_print:
     jal ra, .Lsh_puts
+    li a0, 32
+    jal ra, .Lsh_putc
+    lw t0, 48(s2)
+    li t1, -1
+    beq t0, t1, .Lsh_ps_hart_unassigned
+    addi a0, t0, 48
+    j .Lsh_ps_hart_print
+.Lsh_ps_hart_unassigned:
+    li a0, 45
+.Lsh_ps_hart_print:
+    jal ra, .Lsh_putc
     li a0, 32
     jal ra, .Lsh_putc
     lw a0, 16(s2)
@@ -752,7 +775,7 @@ fault_task:
 .Lsh_ticks_text: .asciz "ticks 0x"
 .Lsh_before_text: .asciz "before 0x"
 .Lsh_after_text: .asciz "after  0x"
-.Lsh_ps_header: .asciz "ID STATE PRIORITY(hex) TICKS(hex)\r\n"
+.Lsh_ps_header: .asciz "ID STATE HART PRIORITY(hex) TICKS(hex)\r\n"
 .Lsh_ready: .asciz "Ready"
 .Lsh_running: .asciz "Running"
 .Lsh_blocked: .asciz "Blocked"
@@ -766,6 +789,8 @@ fault_task:
 .Lsh_max_tasks_label: .asciz "MAX_TASKS   "
 .Lsh_abi_version_label: .asciz "ABI_VERSION "
 .Lsh_shell_version_label: .asciz "SHELL_VER   "
+.Lsh_harts_label: .asciz "Harts: "
+.Lsh_harts_active_text: .asciz " active\r\n"
 .Lsh_rv32_text: .asciz "RV32"
 .Lsh_rv64_text: .asciz "RV64"
 .Lsh_qemu_text: .asciz "QEMU"

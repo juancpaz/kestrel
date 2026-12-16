@@ -12,13 +12,14 @@ The kernel and its linked machine-mode assembly, linker script, compiler,
 boot environment and selected platform hardware are trusted. User tasks may
 issue arbitrary syscalls and access arbitrary addresses, but cannot modify the
 kernel, PMP configuration, timer, PLIC or other tasks' private memory when the
-documented hardware and boot assumptions hold. QEMU runs two harts with
-per-hart stacks, trap state, timers and PMP CSRs; one ticket spinlock
-serializes shared scheduler and task state. RP2350 has no secondary-hart
-bring-up implementation, so its secondary hart remains parked. PMP entries
-are unlocked and do not protect the kernel from malicious or faulty M-mode
-code. There is no secure boot, loader, cryptographic isolation, side-channel
-defense or proof against all hardware faults.
+documented hardware and boot assumptions hold. QEMU and RP2350 support two
+harts with per-hart stacks, trap state, timers and PMP CSRs; one ticket
+spinlock serializes shared scheduler and task state. RP2350 Core 1 startup
+uses the boot-ROM SIO FIFO handshake with bounded polling; a failed launch
+leaves the primary hart schedulable. PMP entries are unlocked and do not
+protect the kernel from malicious or faulty M-mode code. There is no secure
+boot, loader, cryptographic isolation, side-channel defense or proof against
+all hardware faults.
 
 * **Spatial separation and W^X:** `pmp::init` and `pmp::activate` install
   shared RX code, private RW task memory, an optional RW MMIO grant and a
@@ -64,9 +65,10 @@ operation belongs in the TCB:
 | `main::run_demo`, `tests::boot_hart_id_is_zero` | Read machine CSRs or execute WFI on the current hart in M-mode. |
 | `tests::set_uart_loopback` | Byte-wide volatile access to QEMU's UART MCR from M-mode outside task execution. |
 | `platform::qemu_virt::{read_counter, shutdown}` and `QemuVirt` HAL methods | Volatile accesses use the QEMU `virt` register map, correct widths and alignment; CSRs and WFI run in M-mode. RV32 counter and comparator operations require the documented split-register protocol. |
-| `platform::rp2350::{read32, write32}` and `Rp2350` HAL methods | Volatile accesses are limited to listed aligned RP2350 registers; M-mode owns the Hazard3 interrupt CSRs. UART0 access control permits core 0, and PMP further restricts user access. GP25 pad isolation, function selection and initial output state depend on the RP2350 register map and board wiring. Oscillator, clocks, reset, IRQ and timer behavior depend on board hardware and reset state. `boot_select` reads the documented ROM lookup entry, resolves the RISC-V `RB` reboot function, and calls it with BOOTSEL and no-return-on-success flags; the function-pointer ABI and ROM layout must match the RP2350 revision. |
-| `boot::_start`, `boot::_start_secondary`, `kmain`, `ksecondary_main` | Boot assembly and CLINT MSIP operations must assign distinct aligned stacks, initialize shared state only on hart 0, and release only hart 1 after shared scheduler state is ready. Both entries initialize per-hart trap/timer/PMP state before U-mode. |
-| `cpu::PerCpu` | Atomic per-hart state assumes supported `mhartid` values are 0 and 1 and callers validate indices before access. |
+| `platform::rp2350::{read32, write32}` and `Rp2350` HAL methods | Volatile accesses are limited to listed aligned RP2350 registers; M-mode owns the Hazard3 interrupt CSRs. SIO FIFO startup uses `FIFO_ST`, `FIFO_WR`, and `FIFO_RD`, validates each echo with a finite poll bound, and issues Hazard3's SDK `SEV` primitive (`slt x0, x0, x1`). SIO software-interrupt set/clear bits and the current hart's machine-timer comparator are used only for the checked hart. UART0 access control permits core 0, and PMP further restricts user access. GP25 pad isolation, function selection and initial output state depend on the RP2350 register map and board wiring. Oscillator, clocks, reset, IRQ and timer behavior depend on board hardware and reset state. `boot_select` reads the documented ROM lookup entry, resolves the RISC-V `RB` reboot function, and calls it with BOOTSEL and no-return-on-success flags; the function-pointer ABI and ROM layout must match the RP2350 revision. |
+| `platform::rp2350::fifo_exchange`, `launch_secondary_hart` | The boot ROM is waiting for Core 1 launch words; the primary uses the documented six-word order, verifies each echo, and does not continue on a mismatched or timed-out response. The vector table, Core 1 stack and `_start_secondary` entry are linked kernel symbols within the RP2350 image. |
+| `boot::_start`, `boot::_start_secondary`, `kmain`, `ksecondary_main` | Boot assembly and platform release operations must assign distinct aligned stacks, initialize shared state only on hart 0, and release only hart 1 after shared scheduler state is ready. Both entries initialize per-hart trap/timer/PMP state before U-mode. |
+| `cpu::PerCpu` | Atomic per-hart state assumes supported `mhartid` values are 0 and 1 and callers validate indices before access. `active_harts` counts only records published after per-hart initialization. |
 | `sync::SpinLock::{lock, try_lock}`, `SpinLockGuard::{deref, deref_mut, drop}` | `UnsafeCell` access relies on unique ticket ownership and Acquire/Release ordering. Kernel callers disable local interrupts before acquiring the global lock, do not nest it, and release it before U-mode entry or waiting. |
 | `pmp::{write_config, read_config, sync_pmp, init, activate, assert_configured}` | M-mode PMP CSR and fence operations depend on valid linker bounds, checked encodings, the QEMU CPU's per-hart PMP implementation and ordered context switching. Each hart configures its own CSR state before user entry. |
 | RP2350 `pmp::{init, activate, assert_configured}` | Hazard3 supports the configured NAPOT encodings, 32-byte granularity, entry priority and catch-all denial. Linker bounds, PMP CSR readback and ordered context switches are required; readback alone does not establish hardware isolation. |

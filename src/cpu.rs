@@ -9,6 +9,7 @@ pub struct PerCpu {
     exception_stack_top: AtomicUsize,
     ticks: AtomicUsize,
     preemptions: AtomicUsize,
+    active: AtomicBool,
     first_task_started: AtomicBool,
 }
 
@@ -20,6 +21,7 @@ impl PerCpu {
             exception_stack_top: AtomicUsize::new(0),
             ticks: AtomicUsize::new(0),
             preemptions: AtomicUsize::new(0),
+            active: AtomicBool::new(false),
             first_task_started: AtomicBool::new(false),
         }
     }
@@ -41,7 +43,19 @@ pub fn init(hart: usize, exception_stack_top: usize) {
         .store(exception_stack_top, Ordering::Release);
     cpu.ticks.store(0, Ordering::Relaxed);
     cpu.preemptions.store(0, Ordering::Relaxed);
+    cpu.active.store(false, Ordering::Relaxed);
     cpu.first_task_started.store(false, Ordering::Relaxed);
+}
+
+pub fn mark_active(hart: usize) {
+    cpu(hart).active.store(true, Ordering::Release);
+}
+
+pub fn active_harts() -> usize {
+    PER_CPU
+        .iter()
+        .filter(|cpu| cpu.active.load(Ordering::Acquire))
+        .count()
 }
 
 pub fn exception_stack_top(hart: usize) -> usize {
