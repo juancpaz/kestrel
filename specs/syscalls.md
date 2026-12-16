@@ -56,16 +56,24 @@ preemptible and uses the caller's hart timer; it does not reserve CPU time.
 **REQ-SYS-005.** `SYS_SYSINFO` locates authorization in the caller's own
 kernel-resident CSpace; it does not accept a capability handle from the task.
 The output range must fit wholly within the caller's private writable RAM.
-`SystemInfo` is `#[repr(C)]` with nine consecutive `u64` fields in this
+`SystemInfo` is `#[repr(C)]` with fifteen consecutive `u64` words in this
 order: `architecture` (32 or 64), `platform` (1 QEMU, 2 RP2350), `pmp_mode`
 (1 TOR, 2 NAPOT with 32-byte minimum granularity), `timer_frequency_hz`,
-`max_tasks`, `syscall_abi_version`, and `shell_protocol_version`. The syscall
-ABI version and shell protocol version are both 4. The final fields are
-`active_harts` (the number of
-initialized `PerCpu` records registered with the scheduler) and `max_harts`
-(`MAX_HARTS`, currently 2). The copy may be unaligned and contains no pointers.
-The structure remains a fixed-size ABI record; callers must use the reported
-ABI version when interpreting its layout.
+`max_tasks`, `syscall_abi_version`, `shell_protocol_version`, `active_harts`
+(the number of initialized `PerCpu` records registered with the scheduler),
+`max_harts` (`MAX_HARTS`, currently 2), `tick_hz`, `total_ticks`,
+`hart_total_ticks[MAX_HARTS]`, and `hart_idle_ticks[MAX_HARTS]`. The syscall
+ABI version is 5 and the shell protocol version remains 4. `total_ticks` is
+the platform's monotonic timer value; `timer_frequency_hz` converts it to
+elapsed time since platform startup. `tick_hz` is the scheduler's regular
+quantum rate, currently 100 Hz on both supported platforms. Each hart's total
+counter counts regular scheduler quantum expirations since that hart joined
+the scheduler; its idle counter is the subset whose hart had no running
+user task. Early timer interrupts that only expire a sleep deadline do not
+count as scheduler ticks. Counter values are monotonic and saturate at
+`u64::MAX`. The copy may be unaligned and contains no pointers. The structure
+remains a fixed-size ABI record; callers must use the reported ABI version
+when interpreting its layout.
 
 **REQ-SYS-006.** `CapSnapshot` is `#[repr(C)]` with four consecutive `u64`
 fields: `slot`, `object_kind`, `target_id`, and `rights_mask`. Object kinds are
@@ -161,15 +169,25 @@ caller as a store access violation with cause 7 and the destination as detail.
 MMIO grants and other tasks' memory are never valid destinations. The copy
 may be unaligned and exposes no kernel pointers or saved registers.
 
-The `#[repr(C)]` snapshot consists of seven consecutive `u64` fields in this
+The `#[repr(C)]` snapshot consists of eight consecutive `u64` fields in this
 order: `id`, `state`, `priority`, `ticks_used`, `wake_deadline_ticks`,
-`pmp_region_count`, and `hart_id`. State is 0 Ready, 1 Running, 2 Blocked, or 3
-Terminated. `hart_id` is 0 or 1 for a Running task and `MAX` for every other
-state.
+`pmp_region_count`, `hart_id`, and `run_ticks`. State is 0 Ready, 1 Running, 2
+Blocked, or 3 Terminated. `hart_id` is 0 or 1 for a Running task and `MAX` for
+every other state.
 `ticks_used` counts scheduler quantum expirations while the task was running,
 not elapsed hardware ticks or precise CPU time; it saturates at `u64::MAX`.
+`run_ticks` is the cumulative number of regular scheduler quanta executed by
+the task and is updated only when its owning hart's quantum expires; it also
+saturates at `u64::MAX`. It is exposed separately so monitoring clients can
+compute per-task deltas without interpreting budget accounting fields.
 The deadline is zero when absent. The region count includes shared code,
 private memory and an optional MMIO grant, excluding the catch-all deny entry.
+
+**REQ-SYS-012.** The appended `SystemInfo` and `TaskSnapshot` counters are
+fixed-width `u64` values on RV32 and RV64. `SYS_SYSINFO` and `SYS_TASK_INFO`
+retain their existing `SYSINFO` authorization, private writable destination
+validation, unaligned-copy behavior, and no-pointer disclosure rules. The
+syscall ABI version changes whenever either record layout changes.
 
 **REQ-SYS-003.** No syscall numbered 1 exists. Any unrecognized `a7` terminates the U-mode task
 with `TaskResult { cause: MAX, detail: a7 }`. For a U-mode exception other

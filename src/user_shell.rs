@@ -6,7 +6,7 @@ xlen_global_asm!(
     .balign 4
     .global shell_task
 shell_task:
-    addi sp, sp, -160
+    addi sp, sp, -512
     la s0, _user_shell_bss
     addi s2, sp, 64
     li s1, 0
@@ -351,6 +351,18 @@ shell_task:
     jal ra, .Lsh_equal
     bnez a0, .Lsh_ticks
     mv a0, s0
+    la a1, .Lsh_uptime_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_uptime
+    mv a0, s0
+    la a1, .Lsh_mon_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_mon_default
+    mv a0, s0
+    la a1, .Lsh_mon_prefix
+    jal ra, .Lsh_starts_with
+    bnez a0, .Lsh_mon_parse
+    mv a0, s0
     la a1, .Lsh_fault_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_fault
@@ -468,6 +480,416 @@ shell_task:
     jal ra, .Lsh_get_ticks
     jal ra, .Lsh_hex64
     la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_uptime:
+    mv a0, s2
+    li a7, {sysinfo}
+    ecall
+    bnez a0, .Lsh_fail
+.if {word_bytes} == 8
+    ld a0, 80(s2)
+    ld a1, 24(s2)
+.else
+    lw a0, 80(s2)
+    lw a1, 84(s2)
+    lw a2, 24(s2)
+    lw a3, 28(s2)
+.endif
+    jal ra, uptime_components
+.if {word_bytes} == 8
+    sw a0, 160(s2)
+    srli t0, a0, 32
+    sw t0, 164(s2)
+.else
+    sw a0, 160(s2)
+    sw a1, 164(s2)
+.endif
+    la a0, .Lsh_uptime_label
+    jal ra, .Lsh_puts
+.if {word_bytes} == 8
+    lwu a0, 164(s2)
+.else
+    lw a0, 164(s2)
+.endif
+    li t0, 10
+    bgeu a0, t0, .Lsh_uptime_hours
+    li a0, 48
+    jal ra, .Lsh_putc
+.if {word_bytes} == 8
+    lwu a0, 164(s2)
+.else
+    lw a0, 164(s2)
+.endif
+    jal ra, .Lsh_print_u32
+.Lsh_uptime_hours:
+    li a0, 58
+    jal ra, .Lsh_putc
+    lw t0, 160(s2)
+    srli a0, t0, 26
+    andi a0, a0, 63
+    jal ra, .Lsh_print_two_digits
+    li a0, 58
+    jal ra, .Lsh_putc
+    lw t0, 160(s2)
+    srli a0, t0, 20
+    andi a0, a0, 63
+    jal ra, .Lsh_print_two_digits
+    li a0, 46
+    jal ra, .Lsh_putc
+    lw t0, 160(s2)
+    andi a0, t0, 1023
+    jal ra, .Lsh_print_three_digits
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    la a0, .Lsh_cpu_active_text
+    jal ra, .Lsh_puts
+.if {word_bytes} == 8
+    ld a0, 88(s2)
+    ld a1, 104(s2)
+.else
+    lw a0, 88(s2)
+    lw a1, 92(s2)
+    lw a2, 104(s2)
+    lw a3, 108(s2)
+.endif
+    jal ra, active_percentage
+    sw a0, 168(s2)
+    la a0, .Lsh_hart0_label
+    jal ra, .Lsh_puts
+    lw a0, 168(s2)
+    jal ra, .Lsh_print_u32
+    li a0, 37
+    jal ra, .Lsh_putc
+.if {word_bytes} == 8
+    ld a0, 96(s2)
+    ld a1, 112(s2)
+.else
+    lw a0, 96(s2)
+    lw a1, 100(s2)
+    lw a2, 112(s2)
+    lw a3, 116(s2)
+.endif
+    jal ra, active_percentage
+    sw a0, 172(s2)
+    la a0, .Lsh_hart1_label
+    jal ra, .Lsh_puts
+    lw a0, 172(s2)
+    jal ra, .Lsh_print_u32
+    li a0, 37
+    jal ra, .Lsh_putc
+    la a0, .Lsh_average_label
+    jal ra, .Lsh_puts
+    lw t0, 168(s2)
+    lw t1, 172(s2)
+    add t0, t0, t1
+    srli a0, t0, 1
+    jal ra, .Lsh_print_u32
+    li a0, 37
+    jal ra, .Lsh_putc
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_mon_default:
+    li s5, 3
+    j .Lsh_mon_start
+.Lsh_mon_parse:
+    addi t0, s0, 4
+    lbu t1, 0(t0)
+    beqz t1, .Lsh_mon_bad_usage
+    li s5, 0
+    li t4, 10
+.Lsh_mon_digit:
+    lbu t1, 0(t0)
+    beqz t1, .Lsh_mon_range_check
+    addi t1, t1, -48
+    li t2, 9
+    bgtu t1, t2, .Lsh_mon_bad_usage
+    mulhu t2, s5, t4
+    bnez t2, .Lsh_mon_bad_usage
+    mul t2, s5, t4
+    add s5, t2, t1
+    bltu s5, t2, .Lsh_mon_bad_usage
+    addi t0, t0, 1
+    j .Lsh_mon_digit
+.Lsh_mon_range_check:
+    li t0, 1
+    bltu s5, t0, .Lsh_mon_bad_usage
+    li t0, 10
+    bltu t0, s5, .Lsh_mon_bad_usage
+.Lsh_mon_start:
+    la a0, .Lsh_mon_start_text
+    jal ra, .Lsh_puts
+    mv a0, s2
+    li a7, {sysinfo}
+    ecall
+    bnez a0, .Lsh_fail
+    mv t0, s2
+    addi t1, s2, 128
+    li t2, 30
+.Lsh_mon_save_system:
+    lw t3, 0(t0)
+    sw t3, 0(t1)
+    addi t0, t0, 4
+    addi t1, t1, 4
+    addi t2, t2, -1
+    bnez t2, .Lsh_mon_save_system
+    li s4, 0
+.Lsh_mon_save_tasks:
+    li t0, {max_tasks}
+    bgeu s4, t0, .Lsh_mon_wait_start
+    mv a0, s4
+    addi a1, s2, 320
+    li a2, 5
+    li a7, {task_info}
+    ecall
+    li t0, -5
+    beq a0, t0, .Lsh_mon_task_empty
+    bnez a0, .Lsh_fail
+    j .Lsh_mon_task_save
+.Lsh_mon_task_empty:
+    addi t0, s4, 0
+    slli t0, t0, 3
+    add t0, s2, t0
+    sw zero, 256(t0)
+    sw zero, 260(t0)
+    j .Lsh_mon_task_next
+.Lsh_mon_task_save:
+    addi t0, s4, 0
+    slli t0, t0, 3
+    add t0, s2, t0
+    lw t1, 376(s2)
+    lw t2, 380(s2)
+    sw t1, 256(t0)
+    sw t2, 260(t0)
+.Lsh_mon_task_next:
+    addi s4, s4, 1
+    j .Lsh_mon_save_tasks
+.Lsh_mon_wait_start:
+    li s6, 10
+.Lsh_mon_wait:
+    li a0, 100
+    li a7, {sleep}
+    ecall
+    bnez a0, .Lsh_fail
+    li a0, 0
+    li a1, {poll_read}
+    li a2, 0
+    li a3, 0
+    li a4, 0
+    li a7, {send}
+    ecall
+    bnez a0, .Lsh_fail
+    li a0, 0
+    li a7, {recv}
+    ecall
+    bnez a0, .Lsh_fail
+    li t0, -2
+    beq a1, t0, .Lsh_mon_poll_done
+    bnez a1, .Lsh_fail
+    li t0, 113
+    beq a2, t0, .Lsh_mon_cancel
+    li t0, 3
+    beq a2, t0, .Lsh_mon_cancel
+.Lsh_mon_poll_done:
+    addi s6, s6, -1
+    bnez s6, .Lsh_mon_wait
+    mv a0, s2
+    li a7, {sysinfo}
+    ecall
+    bnez a0, .Lsh_fail
+.if {word_bytes} == 8
+    lwu t0, 88(s2)
+    lwu t1, 216(s2)
+    subw t0, t0, t1
+    lwu t1, 104(s2)
+    lwu t2, 232(s2)
+    subw t1, t1, t2
+    lwu t2, 96(s2)
+    lwu t3, 224(s2)
+    subw t2, t2, t3
+    lwu t3, 112(s2)
+    lwu t4, 240(s2)
+    subw t3, t3, t4
+.else
+    lw t0, 88(s2)
+    lw t1, 216(s2)
+    sub t0, t0, t1
+    lw t1, 104(s2)
+    lw t2, 232(s2)
+    sub t1, t1, t2
+    lw t2, 96(s2)
+    lw t3, 224(s2)
+    sub t2, t2, t3
+    lw t3, 112(s2)
+    lw t4, 240(s2)
+    sub t3, t3, t4
+.endif
+    sw t0, 400(s2)
+    sw t1, 404(s2)
+    sw t2, 416(s2)
+    sw t3, 420(s2)
+    lw t0, 400(s2)
+    lw t1, 404(s2)
+    beqz t0, .Lsh_mon_zero_hart0
+    sub t2, t0, t1
+    li t3, 100
+    mul t2, t2, t3
+    divu t2, t2, t0
+    j .Lsh_mon_store_hart0
+.Lsh_mon_zero_hart0:
+    li t2, 0
+.Lsh_mon_store_hart0:
+    sw t2, 408(s2)
+    li t3, 100
+    sub t3, t3, t2
+    sw t3, 412(s2)
+    lw t0, 416(s2)
+    lw t1, 420(s2)
+    beqz t0, .Lsh_mon_zero_hart1
+    sub t2, t0, t1
+    li t3, 100
+    mul t2, t2, t3
+    divu t2, t2, t0
+    j .Lsh_mon_store_hart1
+.Lsh_mon_zero_hart1:
+    li t2, 0
+.Lsh_mon_store_hart1:
+    sw t2, 424(s2)
+    li t3, 100
+    sub t3, t3, t2
+    sw t3, 428(s2)
+    la a0, .Lsh_mon_header_text
+    jal ra, .Lsh_puts
+    la a0, .Lsh_mon_hart0_text
+    jal ra, .Lsh_puts
+    lw a0, 408(s2)
+    jal ra, .Lsh_print_u32
+    la a0, .Lsh_mon_idle_text
+    jal ra, .Lsh_puts
+    lw a0, 412(s2)
+    jal ra, .Lsh_print_u32
+    li a0, 37
+    jal ra, .Lsh_putc
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    la a0, .Lsh_mon_hart1_text
+    jal ra, .Lsh_puts
+    lw a0, 424(s2)
+    jal ra, .Lsh_print_u32
+    la a0, .Lsh_mon_idle_text
+    jal ra, .Lsh_puts
+    lw a0, 428(s2)
+    jal ra, .Lsh_print_u32
+    li a0, 37
+    jal ra, .Lsh_putc
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    li s4, 0
+.Lsh_mon_print_tasks:
+    li t0, {max_tasks}
+    bgeu s4, t0, .Lsh_mon_update_baseline
+    mv a0, s4
+    addi a1, s2, 320
+    li a2, 5
+    li a7, {task_info}
+    ecall
+    li t0, -5
+    beq a0, t0, .Lsh_mon_print_next
+    bnez a0, .Lsh_fail
+    addi t0, s4, 0
+    slli t0, t0, 3
+    add t0, s2, t0
+.if {word_bytes} == 8
+    lwu t1, 376(s2)
+    lwu t2, 256(t0)
+    subw t1, t1, t2
+.else
+    lw t1, 376(s2)
+    lw t2, 256(t0)
+    sub t1, t1, t2
+.endif
+    sw t1, 432(s2)
+    lw t2, 328(s2)
+    li t3, 1
+    beq t2, t3, .Lsh_mon_print_task
+    beqz t1, .Lsh_mon_print_next
+.Lsh_mon_print_task:
+    la a0, .Lsh_mon_task_text
+    jal ra, .Lsh_puts
+    mv a0, s4
+    jal ra, .Lsh_print_u32
+    la a0, .Lsh_mon_ticks_text
+    jal ra, .Lsh_puts
+    lw a0, 432(s2)
+    jal ra, .Lsh_print_u32
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+.Lsh_mon_print_next:
+    addi s4, s4, 1
+    j .Lsh_mon_print_tasks
+.Lsh_mon_update_baseline:
+    mv t0, s2
+    addi t1, s2, 128
+    li t2, 30
+.Lsh_mon_update_system:
+    lw t3, 0(t0)
+    sw t3, 0(t1)
+    addi t0, t0, 4
+    addi t1, t1, 4
+    addi t2, t2, -1
+    bnez t2, .Lsh_mon_update_system
+    li s4, 0
+.Lsh_mon_update_tasks:
+    li t0, {max_tasks}
+    bgeu s4, t0, .Lsh_mon_second_done
+    mv a0, s4
+    addi a1, s2, 320
+    li a2, 5
+    li a7, {task_info}
+    ecall
+    li t0, -5
+    beq a0, t0, .Lsh_mon_update_empty
+    bnez a0, .Lsh_fail
+    addi t0, s4, 0
+    slli t0, t0, 3
+    add t0, s2, t0
+    lw t1, 376(s2)
+    lw t2, 380(s2)
+    sw t1, 256(t0)
+    sw t2, 260(t0)
+    j .Lsh_mon_update_next
+.Lsh_mon_update_empty:
+    addi t0, s4, 0
+    slli t0, t0, 3
+    add t0, s2, t0
+    sw zero, 256(t0)
+    sw zero, 260(t0)
+.Lsh_mon_update_next:
+    addi s4, s4, 1
+    j .Lsh_mon_update_tasks
+.Lsh_mon_second_done:
+    mv t0, s2
+    addi t1, s2, 128
+    li t2, 30
+.Lsh_mon_copy_current:
+    lw t3, 0(t0)
+    sw t3, 0(t1)
+    addi t0, t0, 4
+    addi t1, t1, 4
+    addi t2, t2, -1
+    bnez t2, .Lsh_mon_copy_current
+    addi s5, s5, -1
+    bnez s5, .Lsh_mon_wait_start
+    la a0, .Lsh_mon_complete_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_mon_cancel:
+    la a0, .Lsh_mon_cancel_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_mon_bad_usage:
+    la a0, .Lsh_mon_usage_text
     jal ra, .Lsh_puts
     j .Lsh_done
 .Lsh_sysinfo:
@@ -1333,6 +1755,69 @@ shell_task:
     REG_LOAD ra, 0, sp
     addi sp, sp, 32
     ret
+.Lsh_print_u32:
+    addi sp, sp, -64
+    REG_STORE ra, 0, sp
+    REG_STORE s8, 1, sp
+    REG_STORE s9, 2, sp
+    mv s8, a0
+    li s9, 0
+.Lsh_print_u32_digit:
+    li t0, 10
+    remu t1, s8, t0
+    divu s8, s8, t0
+    addi t1, t1, 48
+    addi t2, sp, 16
+    add t2, t2, s9
+    sb t1, 0(t2)
+    addi s9, s9, 1
+    bnez s8, .Lsh_print_u32_digit
+.Lsh_print_u32_next:
+    addi s9, s9, -1
+    addi t2, sp, 16
+    add t2, t2, s9
+    lbu a0, 0(t2)
+    jal ra, .Lsh_putc
+    bnez s9, .Lsh_print_u32_next
+    REG_LOAD s9, 2, sp
+    REG_LOAD s8, 1, sp
+    REG_LOAD ra, 0, sp
+    addi sp, sp, 64
+    ret
+.Lsh_print_two_digits:
+    addi sp, sp, -32
+    REG_STORE ra, 0, sp
+    REG_STORE s8, 1, sp
+    REG_STORE s9, 2, sp
+    li t0, 10
+    divu s8, a0, t0
+    remu s9, a0, t0
+    addi a0, s8, 48
+    jal ra, .Lsh_putc
+    addi a0, s9, 48
+    jal ra, .Lsh_putc
+    REG_LOAD s9, 2, sp
+    REG_LOAD s8, 1, sp
+    REG_LOAD ra, 0, sp
+    addi sp, sp, 32
+    ret
+.Lsh_print_three_digits:
+    addi sp, sp, -32
+    REG_STORE ra, 0, sp
+    REG_STORE s8, 1, sp
+    REG_STORE s9, 2, sp
+    li t0, 100
+    divu s8, a0, t0
+    remu s9, a0, t0
+    addi a0, s8, 48
+    jal ra, .Lsh_putc
+    mv a0, s9
+    jal ra, .Lsh_print_two_digits
+    REG_LOAD s9, 2, sp
+    REG_LOAD s8, 1, sp
+    REG_LOAD ra, 0, sp
+    addi sp, sp, 32
+    ret
 .Lsh_puts:
     addi sp, sp, -48
     REG_STORE ra, 0, sp
@@ -1429,6 +1914,9 @@ fault_task:
 .Lsh_clear_cmd: .asciz "clear"
 .Lsh_ps_cmd: .asciz "ps"
 .Lsh_ticks_cmd: .asciz "ticks"
+.Lsh_uptime_cmd: .asciz "uptime"
+.Lsh_mon_cmd: .asciz "mon"
+.Lsh_mon_prefix: .asciz "mon "
 .Lsh_fault_cmd: .asciz "fault"
 .Lsh_fault_mem_cmd: .asciz "fault mem"
 .Lsh_fault_cap_cmd: .asciz "fault cap"
@@ -1450,7 +1938,7 @@ fault_task:
 .Lsh_sleep_cmd: .asciz "sleep"
 .Lsh_sleep_prefix: .asciz "sleep "
 .Lsh_help_header: .asciz "COMANDO                       DESCRIPCIÓN\r\n"
-.Lsh_help_system: .asciz "\r\n[SISTEMA]\r\nhelp                          Muestra esta ayuda\r\nclear                         Limpia la pantalla\r\nps                            Lista tareas y hart\r\nticks                         Muestra ticks monotónicos\r\nsleep <ms>                    Espera sin bloquear otras tareas\r\nsysinfo                       Muestra la plataforma\r\n"
+.Lsh_help_system: .asciz "\r\n[SISTEMA]\r\nhelp                          Muestra esta ayuda\r\nclear                         Limpia la pantalla\r\nps                            Lista tareas y hart\r\nticks                         Muestra ticks monotónicos\r\nuptime                        Muestra tiempo y carga media\r\nmon [segundos]                Monitoriza carga por hart/tarea\r\nsleep <ms>                    Espera sin bloquear otras tareas\r\nsysinfo                       Muestra la plataforma\r\n"
 .Lsh_help_security: .asciz "\r\n[SEGURIDAD Y CAPACIDADES]\r\ncaps [task_id]                Inspecciona un CSpace\r\npmp [task_id]                 Inspecciona regiones PMP\r\ngrant <slot> <task> <rights>  Delega derechos atenuados\r\n"
 .Lsh_help_fault: .asciz "\r\n[PRUEBAS DE FALLO]\r\nfault [mem|cap|spin]          Demuestra aislamiento y preempción\r\n"
 .Lsh_help_hardware: .asciz "\r\n[HARDWARE]\r\nled on|off|toggle             Controla el LED\r\nled status                    Consulta el LED\r\nled blink <ms>|blink off      Parpadeo periódico\r\nbootsel                       Reinicia al cargador USB\r\n"
@@ -1478,6 +1966,21 @@ fault_task:
 .Lsh_grant_invalid_text: .asciz "grant failed: INVALID\r\n"
 .Lsh_overrun: .asciz "\r\nUART RX overrun\r\n"
 .Lsh_ticks_text: .asciz "ticks 0x"
+.Lsh_uptime_label: .asciz "Uptime: "
+.Lsh_cpu_active_text: .asciz "CPU active: "
+.Lsh_hart0_label: .asciz "H0 "
+.Lsh_hart1_label: .asciz " H1 "
+.Lsh_average_label: .asciz " AVG "
+.Lsh_mon_start_text: .asciz "monitoring; press q or Ctrl+C to stop\r\n"
+.Lsh_mon_usage_text: .asciz "usage: mon [segundos] (1..10)\r\n"
+.Lsh_mon_header_text: .asciz "MONITOR sample\r\n"
+.Lsh_mon_hart0_text: .asciz "Hart 0 active="
+.Lsh_mon_hart1_text: .asciz "Hart 1 active="
+.Lsh_mon_idle_text: .asciz "% idle="
+.Lsh_mon_task_text: .asciz "TASK "
+.Lsh_mon_ticks_text: .asciz " ticks="
+.Lsh_mon_complete_text: .asciz "monitor complete\r\n"
+.Lsh_mon_cancel_text: .asciz "monitor stopped\r\n"
 .Lsh_before_text: .asciz "before 0x"
 .Lsh_after_text: .asciz "after  0x"
 .Lsh_ps_header: .asciz "ID STATE HART PRIORITY(hex) TICKS(hex)\r\n"
@@ -1529,12 +2032,14 @@ fault_task:
 .Lsh_perm_rw_text: .asciz "RW-"
 .Lsh_perm_none_text: .asciz "---"
 .Lsh_bootsel_unsupported_text: .asciz "BOOTSEL unsupported on this platform\r\n"
-.Lsh_completion_text: .asciz "Commands: help clear ps ticks sleep fault sysinfo caps pmp bootsel grant led\r\n"
+.Lsh_completion_text: .asciz "Commands: help clear ps ticks uptime mon sleep fault sysinfo caps pmp bootsel grant led\r\n"
 .Lsh_completion_list:
     .asciz "help"
     .asciz "clear"
     .asciz "ps"
     .asciz "ticks"
+    .asciz "uptime"
+    .asciz "mon"
     .asciz "sleep"
     .asciz "fault"
     .asciz "sysinfo"
@@ -1559,6 +2064,7 @@ fault_task:
     grant = const crate::user::SYS_CAP_GRANT,
     read = const crate::user_uart::CMD_UART_READ,
     write = const crate::user_uart::CMD_UART_WRITE,
+    poll_read = const crate::user_uart::CMD_UART_POLL_READ,
     max_tasks = const crate::task::MAX_TASKS,
     max_caps = const crate::cap::MAX_CAPS_PER_TASK,
     max_pmp = const crate::pmp::MAX_PMP_REGIONS,
@@ -1575,6 +2081,77 @@ fault_task:
     gpio_toggle = const crate::user_gpio::CMD_GPIO_TOGGLE,
     gpio_get_state = const crate::user_gpio::CMD_GPIO_GET_STATE,
 );
+
+#[link_section = ".user.text"]
+fn div_rem_u64(numerator: u64, denominator: u64) -> (u64, u64) {
+    let mut quotient = 0;
+    let mut remainder = 0;
+    let mut bit = 64;
+    while bit != 0 {
+        bit -= 1;
+        remainder = (remainder << 1) | ((numerator >> bit) & 1);
+        if remainder >= denominator {
+            remainder -= denominator;
+            quotient |= 1u64 << bit;
+        }
+    }
+    (quotient, remainder)
+}
+
+#[link_section = ".user.text"]
+#[no_mangle]
+pub extern "C" fn uptime_components(ticks: u64, frequency_hz: u64) -> u64 {
+    if frequency_hz == 0 {
+        return 0;
+    }
+    let (elapsed_seconds, remainder) = div_rem_u64(ticks, frequency_hz);
+    let (milliseconds, _) = div_rem_u64(remainder * 1000, frequency_hz);
+    let (mut hours, seconds_remainder) = div_rem_u64(elapsed_seconds, 3600);
+    if hours > u32::MAX as u64 {
+        hours = u32::MAX as u64;
+    }
+    let (minutes, seconds) = div_rem_u64(seconds_remainder, 60);
+    (hours << 32) | (minutes << 26) | (seconds << 20) | milliseconds
+}
+
+#[link_section = ".user.text"]
+#[no_mangle]
+pub extern "C" fn active_percentage(total_ticks: u64, idle_ticks: u64) -> u64 {
+    if total_ticks == 0 {
+        return 0;
+    }
+    let active_ticks = total_ticks.saturating_sub(idle_ticks);
+    let distance_to_next_percent = total_ticks - active_ticks;
+    let mut remainder = 0;
+    let mut percent = 0;
+    let mut step = 0;
+    while step < 100 {
+        if remainder >= distance_to_next_percent {
+            remainder -= distance_to_next_percent;
+            percent += 1;
+        } else {
+            remainder += active_ticks;
+        }
+        step += 1;
+    }
+    percent
+}
+
+#[cfg(test)]
+#[test_case]
+fn uptime_components_use_integer_hours_minutes_seconds_and_milliseconds() {
+    let expected = (1u64 << 32) | (1u64 << 26) | (1u64 << 20) | 234;
+    assert_eq!(uptime_components(3_661_234_000, 1_000_000), expected);
+}
+
+#[cfg(test)]
+#[test_case]
+fn active_percentage_handles_idle_active_and_empty_harts() {
+    assert_eq!(active_percentage(0, 0), 0);
+    assert_eq!(active_percentage(100, 100), 0);
+    assert_eq!(active_percentage(100, 75), 25);
+    assert_eq!(active_percentage(100, 0), 100);
+}
 
 extern "C" {
     pub fn shell_task();

@@ -3,11 +3,71 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 pub const MAX_HARTS: usize = 2;
 const NO_TASK: usize = usize::MAX;
 
+struct TickCounter {
+    low: AtomicUsize,
+    #[cfg(target_pointer_width = "32")]
+    high: AtomicUsize,
+}
+
+impl TickCounter {
+    const fn new() -> Self {
+        Self {
+            low: AtomicUsize::new(0),
+            #[cfg(target_pointer_width = "32")]
+            high: AtomicUsize::new(0),
+        }
+    }
+
+    fn reset(&self) {
+        self.low.store(0, Ordering::Relaxed);
+        #[cfg(target_pointer_width = "32")]
+        self.high.store(0, Ordering::Relaxed);
+    }
+
+    fn increment(&self) {
+        #[cfg(target_pointer_width = "64")]
+        {
+            let _ = self
+                .low
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    Some(value.saturating_add(1))
+                });
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            let low = self.low.load(Ordering::Relaxed);
+            let high = self.high.load(Ordering::Relaxed);
+            if low == usize::MAX {
+                if high == usize::MAX {
+                    return;
+                }
+                self.low.store(0, Ordering::Relaxed);
+                self.high.store(high + 1, Ordering::Relaxed);
+            } else {
+                self.low.store(low + 1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn get(&self) -> u64 {
+        #[cfg(target_pointer_width = "64")]
+        {
+            self.low.load(Ordering::Relaxed) as u64
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            ((self.high.load(Ordering::Relaxed) as u64) << 32)
+                | self.low.load(Ordering::Relaxed) as u64
+        }
+    }
+}
+
 pub struct PerCpu {
     current_task: AtomicUsize,
     last_task: AtomicUsize,
     exception_stack_top: AtomicUsize,
-    ticks: AtomicUsize,
+    ticks: TickCounter,
+    idle_ticks: TickCounter,
     preemptions: AtomicUsize,
     active: AtomicBool,
     first_task_started: AtomicBool,
@@ -19,7 +79,8 @@ impl PerCpu {
             current_task: AtomicUsize::new(NO_TASK),
             last_task: AtomicUsize::new(NO_TASK),
             exception_stack_top: AtomicUsize::new(0),
-            ticks: AtomicUsize::new(0),
+            ticks: TickCounter::new(),
+            idle_ticks: TickCounter::new(),
             preemptions: AtomicUsize::new(0),
             active: AtomicBool::new(false),
             first_task_started: AtomicBool::new(false),
@@ -41,7 +102,8 @@ pub fn init(hart: usize, exception_stack_top: usize) {
     cpu.last_task.store(NO_TASK, Ordering::Relaxed);
     cpu.exception_stack_top
         .store(exception_stack_top, Ordering::Release);
-    cpu.ticks.store(0, Ordering::Relaxed);
+    cpu.ticks.reset();
+    cpu.idle_ticks.reset();
     cpu.preemptions.store(0, Ordering::Relaxed);
     cpu.active.store(false, Ordering::Relaxed);
     cpu.first_task_started.store(false, Ordering::Relaxed);
@@ -87,7 +149,16 @@ pub fn set_last_task(hart: usize, task: usize) {
 }
 
 pub fn record_tick(hart: usize) {
-    cpu(hart).ticks.fetch_add(1, Ordering::Relaxed);
+    cpu(hart).ticks.increment();
+}
+
+pub fn record_idle_tick(hart: usize) {
+    cpu(hart).idle_ticks.increment();
+}
+
+pub fn tick_counters(hart: usize) -> (u64, u64) {
+    let cpu = cpu(hart);
+    (cpu.ticks.get(), cpu.idle_ticks.get())
 }
 
 pub fn record_preemption(hart: usize) {

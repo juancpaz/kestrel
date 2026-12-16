@@ -9,6 +9,7 @@ use core::arch::global_asm;
 pub const CMD_UART_WRITE: usize = 1;
 pub const CMD_UART_READ: usize = 2;
 const CMD_UART_STOP: usize = 3;
+pub const CMD_UART_POLL_READ: usize = 4;
 #[cfg(test)]
 pub const MESSAGE: &[u8] = b"Kestrel online\n";
 
@@ -54,6 +55,8 @@ uart_server_task:
     beq a1, t0, .Lserver_write
     li t0, {cmd_read}
     beq a1, t0, .Lserver_read
+    li t0, {cmd_poll_read}
+    beq a1, t0, .Lserver_poll_read
     li t0, {cmd_stop}
     beq a1, t0, .Lserver_stop
     li s9, -1
@@ -116,6 +119,29 @@ uart_server_task:
     sb s6, 64(t1)
     addi s8, s8, 1
     j .Lserver_dispatch
+.Lserver_poll_read:
+    bnez s11, .Lserver_poll_overrun
+    beqz s4, .Lserver_poll_empty
+    add t0, s2, s3
+    lbu s7, 0(t0)
+    li s9, 0
+    jal ra, .Lserver_reply
+    bnez a0, .Lserver_check_reply
+    addi s3, s3, 1
+    andi s3, s3, 63
+    addi s4, s4, -1
+    j .Lserver_wait
+.Lserver_poll_empty:
+    li s7, 0
+    li s9, 0
+    jal ra, .Lserver_reply
+    j .Lserver_check_reply
+.Lserver_poll_overrun:
+    li s7, 0
+    li s9, -2
+    li s11, 0
+    jal ra, .Lserver_reply
+    j .Lserver_check_reply
 .Lserver_notify:
     li t0, {uart_mask}
     .if {uart_mask_high}
@@ -284,6 +310,7 @@ client_task:
     sys_exit = const crate::user::SYS_EXIT,
     cmd_write = const CMD_UART_WRITE,
     cmd_read = const CMD_UART_READ,
+    cmd_poll_read = const CMD_UART_POLL_READ,
     cmd_stop = const CMD_UART_STOP,
     uart_base = const Platform::UART_BASE,
     uart_mask = const (1u64 << (Platform::UART_IRQ % usize::BITS)) as usize,

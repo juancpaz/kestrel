@@ -119,11 +119,15 @@ notification or combined waiters, and the selected event and registers follow
 [the ABI](syscalls.md). Notifications are bits, not a counted event queue.
 
 **REQ-IPC-005.** The U-mode UART server waits with `SYS_RECV_OR_NOTIFY`, drains RX into a
-64-byte circular buffer, acknowledges the platform's UART IRQ, and serves readers in FIFO
-order. Its 4-slot reader FIFO stores local sender capability handles. WRITE and READ are IPC
-commands 1 and 2; command 3 stops the server only when no readers are pending.
-Replies use `a1` as status (0 success, `usize::MAX` invalid request, or
-`usize::MAX - 1` RX overrun) and `a2` as written length or received byte.
+64-byte circular buffer, acknowledges the platform's UART IRQ, and serves blocking readers in
+FIFO order. Its 4-slot reader FIFO stores local sender capability handles. WRITE and READ are
+IPC commands 1 and 2; command 3 stops the server only when no readers are pending. Command 4
+is a nonblocking one-byte poll: it returns a buffered byte immediately or replies with status
+zero and byte zero when RX is empty, without adding the client to the reader FIFO. Replies use
+`a1` as status (0 success, `usize::MAX` invalid request, or `usize::MAX - 1` RX overrun) and
+`a2` as written length or received byte. This poll operation lets a monitoring client check
+for cancellation between scheduler sleeps without leaving a pending reader that could block
+subsequent UART writes.
 An overrun indication is delivered before buffered bytes and is cleared after
 successful delivery. UART protocol status values are separate from the
 kernel IPC return codes.

@@ -173,6 +173,20 @@ impl Scheduler {
         (quantum_due, woken)
     }
 
+    fn record_quantum(&mut self, hart: usize, running_task: Option<usize>) {
+        cpu::record_tick(hart);
+        if let Some(task_id) = running_task {
+            let task = self.tasks[task_id]
+                .as_mut()
+                .expect("quantum belongs to an active task");
+            assert_eq!(task.state, TaskState::Running);
+            assert_eq!(task.running_hart, Some(hart));
+            task.run_ticks = task.run_ticks.saturating_add(1);
+        } else {
+            cpu::record_idle_tick(hart);
+        }
+    }
+
     fn save_current(
         &mut self,
         hart: usize,
@@ -490,6 +504,7 @@ pub fn task_info(frame: &mut TrapFrame) -> bool {
             wake_deadline_ticks: task.wake_deadline_ticks.unwrap_or(0),
             pmp_region_count: 2 + u64::from(task.mmio.is_some()),
             hart_id: task.running_hart.map_or(u64::MAX, |owner| owner as u64),
+            run_ticks: task.run_ticks,
         };
         // SAFETY: The checked range lies entirely in the current task's
         // linker-reserved RAM, disjoint from kernel state; interrupts are
@@ -532,10 +547,20 @@ pub fn sysinfo(frame: &mut TrapFrame) {
             pmp_mode: Platform::PMP_MODE,
             timer_frequency_hz: Platform::timer_freq_hz(),
             max_tasks: MAX_TASKS as u64,
-            syscall_abi_version: 4,
+            syscall_abi_version: 5,
             shell_protocol_version: 4,
             active_harts: crate::cpu::active_harts() as u64,
             max_harts: crate::cpu::MAX_HARTS as u64,
+            tick_hz: Platform::timer_freq_hz() / crate::timer::scheduler_quantum_ticks(),
+            total_ticks: Platform::timer_now_ticks(),
+            hart_total_ticks: [
+                crate::cpu::tick_counters(0).0,
+                crate::cpu::tick_counters(1).0,
+            ],
+            hart_idle_ticks: [
+                crate::cpu::tick_counters(0).1,
+                crate::cpu::tick_counters(1).1,
+            ],
         };
         // SAFETY: The entire unaligned destination is inside the current
         // task's private writable RAM; the fixed snapshot contains no pointers.
@@ -715,6 +740,7 @@ pub fn handle_timer(hart: usize, frame: &mut TrapFrame, mepc: usize) {
             notify_hart_if_needed(state, hart);
         }
         if quantum_due {
+            state.record_quantum(hart, Some(current));
             cpu::record_preemption(hart);
             let task = state.tasks[current].as_mut().expect("missing running task");
             assert_eq!(task.state, TaskState::Running);
@@ -1195,7 +1221,10 @@ pub fn handle_idle_timer(hart: usize) {
         crate::platform::Platform::watchdog_kick();
     }
     with_state(|state| {
-        let (_, woken) = state.advance_timer(hart, crate::timer::time());
+        let (quantum_due, woken) = state.advance_timer(hart, crate::timer::time());
+        if quantum_due {
+            state.record_quantum(hart, None);
+        }
         if woken.is_some() {
             notify_hart_if_needed(state, hart);
         }
@@ -1228,6 +1257,32 @@ pub fn handle_software(hart: usize, frame: &mut TrapFrame, mepc: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_case]
+    fn scheduler_accounting_counts_active_and_idle_quanta() {
+        let before = cpu::tick_counters(0);
+        let mut scheduler = Scheduler::new();
+        let spec = TaskSpec {
+            entry: crate::user::task_alpha as *const () as usize,
+            priority: 1,
+            mmio: None,
+            owned_irq: None,
+            cpu_budget_ticks: None,
+            cspace: crate::cap::CSpace::EMPTY,
+        };
+        let mut active = Task::new(0, spec);
+        active.state = TaskState::Running;
+        active.running_hart = Some(0);
+        scheduler.tasks[0] = Some(active);
+
+        scheduler.record_quantum(0, Some(0));
+        scheduler.record_quantum(0, None);
+
+        let after = cpu::tick_counters(0);
+        assert_eq!(after.0, before.0.saturating_add(2));
+        assert_eq!(after.1, before.1.saturating_add(1));
+        assert_eq!(scheduler.tasks[0].unwrap().run_ticks, 1);
+    }
 
     #[test_case]
     fn notification_preserves_irq_above_native_rv32_word() {
@@ -1514,6 +1569,7 @@ mod verification {
             cspace: crate::cap::CSpace::EMPTY,
             ticks_used_in_quantum,
             ticks_used: 0,
+            run_ticks: 0,
             pending_notifications: 0,
             owned_irq: None,
             irq_in_flight: false,

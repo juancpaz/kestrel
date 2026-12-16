@@ -30,6 +30,10 @@ pub struct SystemInfo {
     pub shell_protocol_version: u64,
     pub active_harts: u64,
     pub max_harts: u64,
+    pub tick_hz: u64,
+    pub total_ticks: u64,
+    pub hart_total_ticks: [u64; crate::cpu::MAX_HARTS],
+    pub hart_idle_ticks: [u64; crate::cpu::MAX_HARTS],
 }
 
 pub trait PlatformHal {

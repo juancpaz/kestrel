@@ -547,7 +547,7 @@ mod tests {
         receiver.cspace = CSpace::EMPTY;
         receiver.cspace.slots[0] = Capability::new(CapObject::TaskEndpoint(1), CapRights::RECV);
         let sender = crate::task::TaskSpec {
-            entry: crate::user::task_beta as *const () as usize,
+            entry: crate::user::user_sleep_high as *const () as usize,
             priority: 1,
             mmio: None,
             owned_irq: None,
@@ -557,7 +557,9 @@ mod tests {
         let report = crate::scheduler::run(&[receiver, sender]);
         assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
         assert_success(report.tasks[0]);
-        assert_success(report.tasks[1]);
+        let sender = report.tasks[1].unwrap();
+        assert_eq!(sender.state, crate::task::TaskState::Terminated);
+        assert_eq!(sender.result.unwrap().cause, 0);
     }
 
     #[test_case]

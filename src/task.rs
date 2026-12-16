@@ -67,6 +67,7 @@ pub struct TaskSnapshot {
     pub wake_deadline_ticks: u64,
     pub pmp_region_count: u64,
     pub hart_id: u64,
+    pub run_ticks: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +86,7 @@ pub struct Task {
     pub cspace: crate::cap::CSpace,
     pub ticks_used_in_quantum: u32,
     pub ticks_used: u64,
+    pub run_ticks: u64,
     pub pending_notifications: u64,
     pub owned_irq: Option<u32>,
     pub irq_in_flight: bool,
@@ -151,6 +153,7 @@ impl Task {
             cspace: spec.cspace,
             ticks_used_in_quantum: 0,
             ticks_used: 0,
+            run_ticks: 0,
             pending_notifications: 0,
             owned_irq: spec.owned_irq,
             irq_in_flight: false,

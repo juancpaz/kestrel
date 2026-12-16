@@ -112,6 +112,14 @@ permissions: code is RX, private RAM and granted MMIO are RW, and catch-all
 deny is none. QEMU TOR ranges reflect the configured boundary pairs; the
 deny entry covers the platform's encoded physical address range.
 
+**REQ-PMP-006.** The enlarged fixed `SystemInfo` (120 bytes) and
+`TaskSnapshot` (64 bytes) remain output records, not user-controlled
+addresses. Their syscalls validate that the entire destination lies in the
+caller's private writable PMP region before copying. The `kestrel-sh` uptime
+and monitor scratch records remain on its private stack/BSS; no PMP entry,
+shared-code region, task-memory size, or U-mode permission is enlarged for
+telemetry.
+
 ## RP2350 watchdog register access
 
 **REQ-PLAT-005.** The RP2350 watchdog and tick-generator registers are

@@ -78,7 +78,7 @@ still uses the platform's polling console.
 **REQ-SHELL-001.** `kestrel-sh` displays `kestrel> `, accepts bounded lines
 without heap allocation, echoes input and supports backspace, carriage return
 and line feed. `help`, `ps`, `ticks`, `sleep <ms>`, `fault [mem|cap|spin]`,
-`sysinfo`, `caps`, `pmp`, `bootsel`, `grant <slot> <target_task_id>
+`sysinfo`, `caps`, `pmp`, `uptime`, `mon [segundos]`, `bootsel`, `grant <slot> <target_task_id>
 <rights>`, and the `led` commands are built in. `ps` uses only
 `SYS_TASK_INFO`; it reports the owning hart for `Running` tasks and `-`
 otherwise. `sysinfo` reports active and maximum harts. `ticks` and `sleep`
@@ -106,6 +106,19 @@ They use `SYS_CAP_INFO` and `SYS_PMP_INFO`; the kernel authorizes `SYSINFO`,
 validates the target task and copies each fixed snapshot only to the caller's
 own PMP-writable memory. Output does not expose kernel pointers or internal
 CSpace storage.
+
+**REQ-SHELL-009.** `uptime` prints elapsed time as `HH:MM:SS.mmm`, deriving
+whole seconds and milliseconds from `SystemInfo.total_ticks` and
+`timer_frequency_hz` with integer `u64` arithmetic and no floating point. It
+also reports active-use percentages for both harts and their arithmetic mean.
+`mon [segundos]` accepts 1 through 10 seconds, defaulting to 3. It takes
+one-second samples using `SYS_SLEEP_MS` in 100 ms increments, prints per-hart
+active and idle percentages plus per-task `run_ticks` deltas, and returns to
+the prompt when `q` or Ctrl+C is received. During monitoring the shell keeps
+no blocking UART reader pending: between sleeps it sends the UART server's
+nonblocking one-byte poll request; other input bytes are ignored. A zero tick
+delta reports 0% rather than dividing by zero. Both commands use only fixed
+stack/BSS storage and the existing `SYSINFO`-authorized snapshots.
 
 **REQ-SHELL-003.** `kestrel-sh` implements `led on`, `led off`, `led toggle`
 and `led status` as synchronous IPC requests to `gpio_server`. `led blink
@@ -337,3 +350,16 @@ that many scheduler quanta without voluntarily yielding is throttled until
 the next quantum deadline, allowing other ready tasks to run; its usage
 counter is then replenished. The budget is an optional kernel-side task
 configuration, not a user syscall.
+
+**REQ-TIME-005.** Each `PerCpu` record maintains monotonic, saturating
+`total_ticks` and `idle_ticks` counters. A counter advances only when that
+hart's regular scheduler quantum expires; `idle_ticks` advances only when
+that hart has no `Running` user task. Timer interrupts that only service an
+earlier sleep deadline do not advance either counter. Each task maintains a
+monotonic, saturating `run_ticks` count, incremented on a regular quantum
+expiration while that task is `Running` on its owning hart. The accounting
+lock serializes updates and snapshots; no nested lock is acquired. The
+reported scheduler `tick_hz` is
+`timer_frequency_hz / scheduler_quantum_ticks` (100 Hz on QEMU and RP2350).
+Clients calculate active percentage as
+`100 * (delta_total - delta_idle) / delta_total` using integer arithmetic.

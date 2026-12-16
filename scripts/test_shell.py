@@ -55,6 +55,19 @@ def main():
         result, buffered = buffered.split(PROMPT, 1)
         return result
 
+    def wait_for_text(needle, timeout=1.5):
+        nonlocal buffered
+        deadline = time.monotonic() + timeout
+        while needle not in buffered:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise RuntimeError(f"timed out waiting for {needle!r}")
+            data = os.read(process.stdout.fileno(), 4096)
+            if not data:
+                raise RuntimeError("QEMU exited while waiting for monitor output")
+            buffered += data
+            transcript.extend(data)
+
     def command_output(command_bytes, preserve_ansi=False):
         process.stdin.write(command_bytes)
         process.stdin.flush()
@@ -90,10 +103,12 @@ def main():
                 or b"[PRUEBAS DE FALLO]" not in output or b"[HARDWARE]" not in output
                 or b"caps [task_id]" not in output
                 or b"grant <slot> <task> <rights>" not in output
-                or b"led blink <ms>|blink off" not in output):
+                or b"led blink <ms>|blink off" not in output
+                or b"uptime" not in output or b"mon [segundos]" not in output):
             raise RuntimeError("help output is incomplete")
         command_names = (
-            b"help", b"clear", b"ps", b"ticks", b"sleep <ms>", b"sysinfo",
+            b"help", b"clear", b"ps", b"ticks", b"uptime", b"mon [segundos]",
+            b"sleep <ms>", b"sysinfo",
             b"caps [task_id]", b"pmp [task_id]", b"grant <slot> <task> <rights>",
             b"fault [mem|cap|spin]", b"led on|off|toggle", b"led status",
             b"led blink <ms>|blink off", b"bootsel",
@@ -119,6 +134,41 @@ def main():
                 or not re.search(rb"TIMER_HZ    0000000000989680", output)
                 or b"Harts: 2/2 active" not in output):
             raise RuntimeError("sysinfo did not report the QEMU system configuration")
+        restart_qemu()
+        output = command_output(b"uptime\n")
+        if (not re.search(rb"Uptime: [0-9]{2,}:[0-9]{2}:[0-9]{2}\.[0-9]{3}", output)
+                or not re.search(
+                    rb"CPU active: H0 [0-9]{1,3}% H1 [0-9]{1,3}% AVG [0-9]{1,3}%",
+                    output,
+                )):
+            raise RuntimeError("uptime did not print elapsed time and both hart loads")
+        restart_qemu()
+        monitor_started = time.monotonic()
+        output = command_output(b"mon 1\n")
+        monitor_elapsed = time.monotonic() - monitor_started
+        if (b"MONITOR sample" not in output
+                or b"Hart 0 active=" not in output
+                or b"Hart 1 active=" not in output
+                or b"TASK " not in output
+                or b"monitor complete" not in output
+                or monitor_elapsed < 0.8):
+            raise RuntimeError("mon 1 did not complete a responsive one-second load sample")
+        process.stdin.write(b"mon 3\n")
+        process.stdin.flush()
+        wait_for_text(b"monitoring; press q or Ctrl+C to stop")
+        process.stdin.write(b"q")
+        process.stdin.flush()
+        output = wait_prompt()
+        if b"monitor stopped" not in output:
+            raise RuntimeError("mon did not stop when q was pressed")
+        process.stdin.write(b"mon 3\n")
+        process.stdin.flush()
+        wait_for_text(b"monitoring; press q or Ctrl+C to stop")
+        process.stdin.write(b"\x03")
+        process.stdin.flush()
+        output = wait_prompt()
+        if b"monitor stopped" not in output:
+            raise RuntimeError("mon did not stop when Ctrl+C was pressed")
         restart_qemu()
         output = command_output(b"caps\n")
         if (b"Endpoint" not in output or b"Fault" not in output

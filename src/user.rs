@@ -449,7 +449,7 @@ user_isolation_beta_owner:
 
     .global user_task_info_valid
 user_task_info_valid:
-    addi sp, sp, -64
+    addi sp, sp, -80
     li a0, 0
     addi a1, sp, 1
     li a2, 5

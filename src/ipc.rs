@@ -359,6 +359,7 @@ pub fn peer_terminated(tasks: &mut [Option<Task>; MAX_TASKS], exited: usize) {
                 cspace: crate::cap::CSpace::EMPTY,
                 ticks_used_in_quantum: 0,
                 ticks_used: 0,
+                run_ticks: 0,
                 pending_notifications: 0,
                 owned_irq: None,
                 irq_in_flight: false,
