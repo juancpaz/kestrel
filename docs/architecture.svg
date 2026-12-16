@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" role="img" aria-label="Kestrel layered architecture" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+  <rect width="960" height="470" fill="#0d1117" />
+  <text x="32" y="36" fill="#e6edf3" font-size="20" font-weight="bold">Kestrel | layered isolation</text>
+  <text x="928" y="35" text-anchor="end" fill="#8b949e" font-size="12">MILS-inspired topology</text>
+  <rect x="24" y="56" width="912" height="112" rx="8" fill="#122136" stroke="#1f6feb" />
+  <text x="44" y="81" fill="#79c0ff" font-size="15" font-weight="bold">U-MODE | isolated partitions</text>
+  <text x="916" y="81" text-anchor="end" fill="#8b949e" font-size="12">unprivileged | explicit MMIO grants only</text>
+  <rect x="44" y="96" width="190" height="52" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="244" y="96" width="211" height="52" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="465" y="96" width="190" height="52" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="665" y="96" width="251" height="52" rx="8" fill="#161b22" stroke="#30363d" />
+  <text x="139" y="126" fill="#e6edf3" font-size="13" text-anchor="middle">uart_server</text>
+  <text x="349" y="116" fill="#e6edf3" font-size="13" text-anchor="middle">gpio_server</text>
+  <text x="349" y="135" fill="#8b949e" font-size="12" text-anchor="middle">+ blink worker</text>
+  <text x="560" y="126" fill="#e6edf3" font-size="13" text-anchor="middle">i2c_server</text>
+  <text x="790" y="116" fill="#e6edf3" font-size="13" text-anchor="middle">kestrel-sh</text>
+  <text x="790" y="135" fill="#8b949e" font-size="12" text-anchor="middle">interactive shell</text>
+  <path d="M480 168v16" fill="none" stroke="#8b949e" stroke-width="2" />
+  <rect x="24" y="184" width="912" height="132" rx="8" fill="#2b1619" stroke="#da3633" />
+  <text x="44" y="210" fill="#ff7b72" font-size="15" font-weight="bold">M-MODE | microkernel</text>
+  <text x="916" y="210" text-anchor="end" fill="#8b949e" font-size="12">trusted computing base | no_std | zero heap</text>
+  <rect x="44" y="224" width="282" height="30" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="337" y="224" width="282" height="30" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="630" y="224" width="286" height="30" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="44" y="265" width="282" height="30" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="337" y="265" width="282" height="30" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="630" y="265" width="286" height="30" rx="8" fill="#161b22" stroke="#30363d" />
+  <text x="185" y="244" fill="#e6edf3" font-size="12" text-anchor="middle">Dual-Hart SMP Scheduler</text>
+  <text x="478" y="244" fill="#e6edf3" font-size="12" text-anchor="middle">CSpace &amp; Capability Attenuation</text>
+  <text x="773" y="244" fill="#e6edf3" font-size="12" text-anchor="middle">PMP Engine (TOR / NAPOT)</text>
+  <text x="185" y="285" fill="#e6edf3" font-size="12" text-anchor="middle">Sync / Timeout IPC</text>
+  <text x="478" y="285" fill="#e6edf3" font-size="12" text-anchor="middle">TicketLock RAII</text>
+  <text x="773" y="285" fill="#e6edf3" font-size="12" text-anchor="middle">RP2350 Watchdog &amp; Panic Dump</text>
+  <path d="M480 316v16" fill="none" stroke="#8b949e" stroke-width="2" />
+  <rect x="24" y="332" width="912" height="114" rx="8" fill="#12261e" stroke="#238636" />
+  <text x="44" y="358" fill="#56d364" font-size="14" font-weight="bold">HARDWARE | RISC-V RV64 QEMU SMP / RP2350 Dual-Core Hazard3</text>
+  <rect x="44" y="375" width="96" height="49" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="150" y="375" width="96" height="49" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="256" y="375" width="103" height="49" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="369" y="375" width="160" height="49" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="539" y="375" width="105" height="49" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="654" y="375" width="146" height="49" rx="8" fill="#161b22" stroke="#30363d" />
+  <rect x="810" y="375" width="106" height="49" rx="8" fill="#161b22" stroke="#30363d" />
+  <text x="92" y="404" fill="#e6edf3" font-size="12" text-anchor="middle">Hart 0</text>
+  <text x="198" y="404" fill="#e6edf3" font-size="12" text-anchor="middle">Hart 1</text>
+  <text x="307" y="404" fill="#e6edf3" font-size="12" text-anchor="middle">PMP CSRs</text>
+  <text x="449" y="404" fill="#e6edf3" font-size="12" text-anchor="middle">CLINT / SIO FIFO</text>
+  <text x="591" y="404" fill="#e6edf3" font-size="12" text-anchor="middle">UART0</text>
+  <text x="727" y="404" fill="#e6edf3" font-size="12" text-anchor="middle">GPIO (SIO)</text>
+  <text x="863" y="404" fill="#e6edf3" font-size="12" text-anchor="middle">I2C0</text>
+</svg>

@@ -1,116 +1,199 @@
+**English** | [Español](README.es.md)
+
 # Kestrel
 
-Kestrel is a bare-metal RISC-V microkernel written in Rust. It targets
-`RV64GC` and `RV32IMAC`, runs on QEMU `virt`, and includes an experimental
-RP2350 (Raspberry Pi Pico 2) Hazard3 port. The kernel and user services use
-`#![no_std]`, contain no heap allocator, and have no external crate
+High-integrity `no_std` RISC-V SMP microkernel with capability-based access
+control, hardware PMP isolation, and bounded formal verification.
+
+`Rust no_std` · `RISC-V RV64 & RV32 / RP2350` · `MILS-inspired architecture` ·
+`Kani formal verification` · `Zero heap` · `MIT OR Apache-2.0`
+
+Kestrel is a bare-metal RISC-V microkernel in Rust with isolated user-mode
+services. It runs on QEMU `virt` (`RV64GC`, two harts) and has an experimental
+Raspberry Pi Pico 2 / RP2350 Hazard3 (`RV32IMAC`, dual-core) port. The kernel
+and services are `no_std`, use no heap allocator and have no external crate
 dependencies.
 
-## Architecture
+> **Hardware status:** RP2350 is cross-compiled and packaged, but has not been
+> validated on a physical board. QEMU and model checking do not establish
+> hardware behavior or constitute a security certification.
 
-```text
-U-mode
-+----------------------+    ecall / IPC / notifications
-| kestrel-sh           |<--------------------------------+
-| uart                |                                  |
-| gpio_server         |                                  |
-+----------+-----------+                                  |
-           | PMP-isolated private memory                 |
-===========|==============================================|====
-M-mode     |                                              |
-+----------v----------------------------------------------+--+
-| Scheduler | CSpace | trap/PMP control | IPC | timer/PLIC   |
-+--------------------------+-------------------------------+
-                           | PlatformHal
-           +---------------+---------------+
-           | QEMU virt      | RP2350      |
-           +-------------------------------+
-```
+## Architectural Overview & Threat Model
 
-### Security
+Kestrel follows a MILS-inspired separation: a small M-mode kernel schedules
+U-mode tasks and controls their PMP mappings and capabilities. The shell
+reaches devices through isolated servers, not direct MMIO. The design assumes
+that a user task may be faulty or unauthorized; the kernel and its boot
+configuration remain trusted. Physical attacks, compromised M-mode code and
+unmodeled hardware behavior are outside the demonstrated guarantees.
 
-- **PMP spatial isolation:** QEMU uses `TOR`; RP2350 uses `NAPOT-32B`. Task
-  regions are private, writeable memory is separate from executable memory,
-  and kernel addresses are not exposed through diagnostic snapshots.
-- **Capability access control:** a seL4-style `CSpace` attenuates IPC,
-  notification, reboot and `SYSINFO` rights. Empty slots and unauthorized
-  callers are rejected explicitly.
-- **Temporal determinism:** tasks have `SYS_SLEEP_MS` support and an enforced
-  CPU-budget quantum; preemption and timer behavior remain platform-owned.
-- **Panic-free kernel interfaces:** ABI paths validate PMP ranges, capability
-  rights and platform support before copying data or performing device calls.
-- **Formal verification:** Kani model-checking harnesses verify bounded
-  scheduler and memory-relevant properties. QEMU tests and host builds cover
-  the implementation; neither replaces target-hardware validation.
+Following Kerckhoffs's principle, the design and security mechanisms are
+open: protection relies on configured hardware isolation and checked
+capabilities, not on concealing their implementation. Formal checks cover
+specific bounded models, not the whole system.
 
-## User mode
+![Kestrel MILS Architecture](docs/architecture.svg)
 
-`kestrel-sh` is an interactive U-mode console with:
+## Key Features
 
-```text
-help  ps  ticks  sleep <ms>  sysinfo  caps  pmp
-led  fault  bootsel
-```
+### Hardware Memory Isolation (`RISC-V PMP`)
 
-`uart` and `gpio_server` run as isolated user-space servers rather than inside
-the kernel. They communicate through IPC and notification mechanisms protected
-by CSpace capabilities.
+Each task has a private read/write, non-executable stack/data region and
+shares a 16 KiB read/execute, non-writable user-code region. A context switch
+installs the selected task's PMP configuration on the current hart. QEMU uses
+TOR for code and task memory; RP2350 uses aligned NAPOT entries with 32-byte
+minimum granularity. A cross-task access triggers an access fault and
+terminates the offending task.
 
-## Run in QEMU
+![Kestrel PMP Memory Isolation](docs/memory-pmp.svg)
 
-Install Rust through rustup, QEMU RISC-V, GNU Make and Python 3. The pinned
-Rust toolchain and targets are declared in `rust-toolchain.toml`.
+On RP2350, only the appropriate server receives each UART0, GPIO/SIO or I2C0
+MMIO grant; the shell has none. QEMU simulates GPIO and I2C, with I2C ACKs at
+`0x3C` and `0x68`. On RP2350, the shared image, including user code and static
+shell text, currently executes from SRAM; it is not mapped from Flash XIP.
+See [memory and PMP](specs/memory-pmp.md).
+
+### Capability-Based Security (`CSpace`) & IPC
+
+Each task has a kernel-resident CSpace; a handle is a local slot index, not a
+pointer. The kernel checks the object and rights before a synchronous
+`SYS_SEND`/`SYS_RECV` rendezvous. Replies are separate sends, not implicit
+`SYS_CALL` replies. `fault cap` demonstrates denial of a valid endpoint
+without `SEND`.
+
+![Kestrel CSpace and IPC Flow](docs/ipc-cspace.svg)
+
+`grant` requires `GRANT` on the source capability and a `SEND` endpoint to
+the target. The transferred rights are the intersection of requested and
+source rights; a grant does not change PMP mappings. Current rights include
+`SEND`, `RECV`, `IRQ_CLAIM`, `SYSINFO`, `GRANT` and `REBOOT`. There is no
+capability revocation or deletion interface. See
+[scheduler and IPC](specs/scheduler-ipc.md) and [syscalls](specs/syscalls.md).
+
+- **Dual-hart SMP:** QEMU starts with `-smp 2`; RP2350 uses a bounded SIO FIFO
+  boot handshake for the second Hazard3 core.
+- **Static footprint:** `no_std`, no heap, fixed task slots and buffers; a
+  ticket spinlock with an RAII guard serializes shared kernel state.
+- **Diagnostics:** RP2350 watchdog support and a lock-free UART panic dump
+  with hart ID, `mcause`, `mepc` and `mtval`; QEMU's watchdog is a no-op.
+  Physical watchdog and reset behavior remain unverified.
+- **Verification:** 11 bounded [Kani](https://model-checking.github.io/kani/)
+  harnesses model CSpace rejection and attenuation, NAPOT/TOR encoding and
+  region isolation, scheduler selection and single-hart ownership, timeout
+  wakeups, ticket-lock behavior, snapshot destination bounds and IPC
+  peer-termination wakeups. Snapshot bounds are not a proof of all IPC
+  buffers. Kani treats atomics sequentially and does not model concurrent
+  hart interleavings. `make audit` records tool caveats in
+  `target/audit-report.md`.
+- **Evidence:** bidirectional requirements mapping in
+  [traceability](specs/traceability.md) and the `unsafe` inventory in the
+  [safety manual](docs/safety-manual.md).
+
+## Interactive Shell (`kestrel-sh`) & Live Demo
+
+The shell displays Spanish messages on both language editions of this
+documentation. `help [command]` shows the command table or detailed help.
 
 | Command | Purpose |
 |---|---|
-| `make test` | Run integration and interactive UART tests under QEMU. |
-| `make run` | Boot the RV64 kernel and open `kestrel-sh`. |
-| `make audit` | Run formatting, lint, tests, RV32/RP2350 builds, UF2 checks and Kani verification. |
-| `make build-rp2350` | Build the RP2350 ELF and `target/kestrel-rp2350.uf2`. |
+| `help [command]` | General or command-specific help. |
+| `clear` | Clear the terminal. |
+| `ps` | Task state, hart and accumulated ticks. |
+| `ticks` | Read the monotonic timer. |
+| `sleep <ms>` | Sleep without stopping other tasks. |
+| `sysinfo` | Platform, PMP, timer and hart information. |
+| `uptime` | Elapsed time and average hart load. |
+| `mon [seconds]` | Per-hart and task load, 1–10 seconds; default 3. |
+| `caps [id]` | Inspect a task's capability slots. |
+| `pmp [id]` | Inspect a task's PMP regions. |
+| `grant <slot> <task> <rights>` | Delegate attenuated rights. |
+| `fault [mem\|cap\|spin]` | Demonstrate a memory fault, denied capability or preemption. |
+| `led on\|off\|toggle\|status\|blink <ms>\|blink off` | Control the GPIO server and blink worker. |
+| `i2c scan` | Scan through the I2C server. |
+| `bootsel` | Request USB bootloader mode; unsupported on QEMU. |
 
-For an automated QEMU session:
+Use ↑/↓ for the eight-command history, `Tab` for completion, `Ctrl+C` to
+cancel the current line and `Ctrl+L` to clear while preserving it. `Tab` also
+completes command names after `help `. `mon` accepts `q` or `Ctrl+C` to stop
+monitoring.
 
-```sh
-timeout 3s make run
+Example commands in a QEMU shell:
+
+```text
+SMP hart 0 running task ...
+SMP hart 1 running task ...
+kestrel> sysinfo
+  [architecture, platform, PMP, timer and active harts]
+kestrel> uptime
+  [elapsed time and average hart load]
+kestrel> mon 3
+  [three per-hart and task samples]
+kestrel> fault cap
+fault cap: ERR_PERMISSION_DENIED
+kestrel> fault mem
+  [the isolated fault task is terminated by a PMP access fault]
+kestrel> fault spin
+fault spin started
+kestrel> mon 3
+  [per-hart and task samples]
+kestrel> led blink 250
+LED blink started
+kestrel> led off
+kestrel> i2c scan
+I2C scan
+ADDRESS
+0x3C
+0x68
 ```
 
-Exit QEMU manually with `Ctrl-A`, then `X`.
+Ellipses and bracketed lines describe variable output, not literal shell
+output; scheduling output order can vary. The fault
+task is one-shot until reboot. The spin workload is finite and may finish
+before monitoring begins; LED blinking uses a low-priority worker and leaves
+the prompt responsive. Blink intervals are 50–5000 ms.
 
-## Raspberry Pi Pico 2 (RP2350)
+## Quick Start (QEMU & Raspberry Pi Pico 2 / RP2350)
 
-Build the UF2 image:
+Install GNU Make, Python 3, QEMU with `qemu-system-riscv64`, and Rust via
+rustup. `rust-toolchain.toml` pins the nightly toolchain, components and the
+`riscv64gc-unknown-none-elf` and `riscv32imac-unknown-none-elf` targets.
+Kani is optional for ordinary QEMU use; `make audit` requires Kani 0.68.0 and its supported
+toolchain; see the [Kani installation guide](https://model-checking.github.io/kani/install-guide.html).
 
 ```sh
-make build-rp2350
+make run            # interactive QEMU console; Ctrl-A then X exits
+make test           # kernel and interactive shell integration tests
+make build-rp2350   # target/kestrel-rp2350.uf2
+make audit          # format, lint, tests, builds, UF2 checks and Kani
 ```
 
-The UART console is exposed at 115200 baud, 8N1:
+Automated QEMU runs must be bounded, for example `timeout 3s make run`.
+`make audit` writes `target/audit-report.md` after its gates succeed.
 
-| Pico 2 | UART |
+For Pico 2, connect a **3.3 V logic-level** UART adapter at 115200 baud, 8N1:
+
+| Pico 2 / Pico 2 H pin | 3.3 V UART adapter |
 |---|---|
-| GP0 | UART TX |
-| GP1 | UART RX |
-| GND | Common ground |
+| GP0 / UART0 TX | RXD |
+| GP1 / UART0 RX | TXD |
+| GND | GND |
 
-Connect GP0 to the host receiver and GP1 to the host transmitter. The RP2350
-image is not yet validated on physical hardware. `bootsel` uses the RP2350 ROM
-BOOTSEL service and is platform-unsupported on QEMU.
+Hold **BOOTSEL** while connecting the board by USB, then copy
+`target/kestrel-rp2350.uf2` to the exposed USB mass-storage volume. The
+`bootsel` shell command requests the ROM bootloader on RP2350, but its physical
+behavior is not yet validated. For a real I2C bus, GP4 is SDA and GP5 is SCL;
+use suitable external pull-ups.
 
-## Specifications and verification
+## Repository Layout & License
 
-- [Architecture](specs/architecture.md)
-- [Syscalls](specs/syscalls.md)
-- [PMP memory model](specs/memory-pmp.md)
-- [Traceability](specs/traceability.md)
-- [Safety manual](docs/safety-manual.md)
+```text
+src/                 Kernel, platforms and U-mode services
+specs/               Contracts: architecture.md, memory-pmp.md,
+                     syscalls.md and traceability.md
+docs/                safety-manual.md and the three SVG diagrams
+scripts/             Integration tests, audit and UF2 tooling
+Makefile             Build, run and verification targets
+```
 
-`make audit` writes `target/audit-report.md` only after all verification stages
-succeed. Tests cover selected behavior and Kani proves only its modeled
-properties; neither constitutes certification or a substitute for independent
-hardware and security assessment.
-
-## License
-
-Licensed under either the MIT License or the Apache License, Version 2.0, at
-your option. See [LICENSE](LICENSE), [LICENSE-MIT](LICENSE-MIT), and
-[LICENSE-APACHE](LICENSE-APACHE).
+Licensed under **MIT OR Apache-2.0**, at your option: [MIT](LICENSE-MIT) or
+[Apache-2.0](LICENSE-APACHE). See also [LICENSE](LICENSE).
