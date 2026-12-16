@@ -1,3 +1,142 @@
+struct CommandHelpEntry {
+    name: &'static str,
+    usage: &'static str,
+    summary: &'static str,
+    examples: &'static str,
+}
+
+macro_rules! command_help_table {
+    ($(($name:literal, $usage:literal, $summary:literal, $examples:literal)),+ $(,)?) => {
+        const COMMAND_HELP: &[CommandHelpEntry] = &[
+            $(CommandHelpEntry {
+                name: $name,
+                usage: $usage,
+                summary: $summary,
+                examples: $examples,
+            }),+
+        ];
+
+        core::arch::global_asm!(concat!(
+            ".section .user.text,\"ax\"\n",
+            ".balign 4\n",
+            ".global shell_help_entries\n",
+            "shell_help_entries:\n",
+            $(
+                ".asciz \"", $name, "\"\n",
+                ".asciz \"", $usage, "\"\n",
+                ".asciz \"", $summary, "\"\n",
+                ".asciz \"", $examples, "\"\n",
+            )+
+            ".byte 0\n",
+        ));
+    };
+}
+
+command_help_table!(
+    (
+        "help",
+        "help [comando]",
+        "Muestra la tabla general o ayuda detallada.",
+        r#"help grant\r\n"#
+    ),
+    (
+        "clear",
+        "clear",
+        "Limpia la pantalla del terminal.",
+        r#"clear\r\n"#
+    ),
+    (
+        "ps",
+        "ps",
+        "Consulta tareas, estado, hart y tiempo ejecutado.",
+        r#"ps\r\n"#
+    ),
+    (
+        "ticks",
+        "ticks",
+        "Lee el contador monotónico del temporizador.",
+        r#"ticks\r\n"#
+    ),
+    (
+        "sleep",
+        "sleep <ms>",
+        "Duerme esta tarea usando SYS_SLEEP_MS.",
+        r#"sleep 250\r\n"#
+    ),
+    (
+        "sysinfo",
+        "sysinfo",
+        "Consulta plataforma y configuración mediante SYS_SYSINFO.",
+        r#"sysinfo\r\n"#
+    ),
+    (
+        "uptime",
+        "uptime",
+        "Calcula tiempo y carga media a partir de SYSINFO.",
+        r#"uptime\r\n"#
+    ),
+    (
+        "mon",
+        "mon [segundos]",
+        "Muestrea carga por hart y tarea; q cancela.",
+        r#"mon 3\r\n"#
+    ),
+    (
+        "caps",
+        "caps [task_id]",
+        "Inspecciona CSpace mediante SYS_CAP_INFO y SYSINFO.",
+        r#"caps 2\r\n"#
+    ),
+    (
+        "pmp",
+        "pmp [task_id]",
+        "Inspecciona regiones mediante SYS_PMP_INFO y SYSINFO.",
+        r#"pmp 2\r\n"#
+    ),
+    (
+        "grant",
+        "grant <slot> <target_task_id> <rights>",
+        "Delega una capacidad con derechos atenuados mediante SYS_CAP_GRANT.",
+        r#"grant 3 4 R\r\n"#
+    ),
+    (
+        "fault",
+        "fault [mem|cap|spin]",
+        "Prueba aislamiento PMP, denegación de capacidad y preempción.",
+        r#"fault mem\r\nfault cap\r\nfault spin\r\n"#
+    ),
+    (
+        "led",
+        "led on|off|toggle|status|blink <ms>|blink off",
+        "Controla el LED por IPC con gpio_server.",
+        r#"led blink 250\r\nled off\r\n"#
+    ),
+    (
+        "i2c",
+        "i2c scan",
+        "Sondea i2c_server mediante IPC; no accede a MMIO.",
+        r#"i2c scan\r\n"#
+    ),
+    (
+        "bootsel",
+        "bootsel",
+        "Solicita SYS_BOOTSEL; QEMU responde ERR_UNSUPPORTED.",
+        r#"bootsel\r\n"#
+    ),
+);
+
+const _: () = {
+    assert!(COMMAND_HELP.len() == 15);
+    let mut index = 0;
+    while index < COMMAND_HELP.len() {
+        assert!(!COMMAND_HELP[index].name.is_empty());
+        assert!(!COMMAND_HELP[index].usage.is_empty());
+        assert!(!COMMAND_HELP[index].summary.is_empty());
+        assert!(!COMMAND_HELP[index].examples.is_empty());
+        index += 1;
+    }
+};
+
 xlen_global_asm!(
     r#"
     .section .user.text,"ax"
@@ -258,20 +397,41 @@ shell_task:
     addi sp, sp, 16
     ret
 .Lsh_complete_command:
-    addi sp, sp, -32
+    addi sp, sp, -48
     REG_STORE ra, 0, sp
     REG_STORE s7, 1, sp
     REG_STORE s8, 2, sp
     REG_STORE s9, 3, sp
+    REG_STORE s10, 4, sp
+    REG_STORE s11, 5, sp
     la s7, .Lsh_completion_list
+    mv s10, s0
+    mv s11, s1
+    li t0, 5
+    bltu s1, t0, .Lsh_complete_init
+    la t1, .Lsh_help_prefix
+    mv t2, s0
+.Lsh_complete_help_prefix:
+    lbu t3, 0(t1)
+    beqz t3, .Lsh_complete_help_mode
+    lbu t4, 0(t2)
+    bne t3, t4, .Lsh_complete_init
+    addi t1, t1, 1
+    addi t2, t2, 1
+    j .Lsh_complete_help_prefix
+.Lsh_complete_help_mode:
+    la s7, .Lsh_help_completion_list
+    addi s10, s0, 5
+    addi s11, s1, -5
+.Lsh_complete_init:
     li s8, 0
     li s9, 0
 .Lsh_complete_scan:
     lbu t0, 0(s7)
     beqz t0, .Lsh_complete_result
-    mv t1, s0
+    mv t1, s10
     mv t2, s7
-    mv t3, s1
+    mv t3, s11
 .Lsh_complete_prefix:
     beqz t3, .Lsh_complete_match
     lbu t4, 0(t1)
@@ -299,7 +459,7 @@ shell_task:
     beqz s8, .Lsh_complete_restore
     li t0, 1
     bne s8, t0, .Lsh_complete_multiple
-    add s7, s9, s1
+    add s7, s9, s11
     add s8, s0, s1
 .Lsh_complete_append:
     li t0, 63
@@ -316,15 +476,23 @@ shell_task:
 .Lsh_complete_multiple:
     la a0, .Lsh_newline_text
     jal ra, .Lsh_puts
+    beq s10, s0, .Lsh_complete_regular_list
+    la a0, .Lsh_help_completion_text
+    jal ra, .Lsh_puts
+    j .Lsh_complete_redraw
+.Lsh_complete_regular_list:
     la a0, .Lsh_completion_text
     jal ra, .Lsh_puts
+.Lsh_complete_redraw:
     jal ra, .Lsh_redraw
 .Lsh_complete_restore:
+    REG_LOAD s11, 5, sp
+    REG_LOAD s10, 4, sp
     REG_LOAD s9, 3, sp
     REG_LOAD s8, 2, sp
     REG_LOAD s7, 1, sp
     REG_LOAD ra, 0, sp
-    addi sp, sp, 32
+    addi sp, sp, 48
     ret
 .Lsh_newline:
     add t0, s0, s1
@@ -338,6 +506,20 @@ shell_task:
     la a1, .Lsh_help_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_help
+    mv t0, s0
+    la t1, .Lsh_help_prefix
+.Lsh_help_match_prefix:
+    lbu t2, 0(t1)
+    beqz t2, .Lsh_help_match
+    lbu t3, 0(t0)
+    bne t2, t3, .Lsh_help_no_match
+    addi t0, t0, 1
+    addi t1, t1, 1
+    j .Lsh_help_match_prefix
+.Lsh_help_match:
+    addi s7, s0, 5
+    j .Lsh_help_detailed
+.Lsh_help_no_match:
     mv a0, s0
     la a1, .Lsh_clear_cmd
     jal ra, .Lsh_equal
@@ -465,6 +647,66 @@ shell_task:
     jal ra, .Lsh_puts
     la a0, .Lsh_help_footer
     jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_help_detailed:
+    addi sp, sp, -32
+    REG_STORE ra, 0, sp
+    REG_STORE s7, 1, sp
+    REG_STORE s8, 2, sp
+    la s8, shell_help_entries
+.Lsh_help_lookup:
+    lbu t0, 0(s8)
+    beqz t0, .Lsh_help_unknown_command
+    mv a0, s7
+    mv a1, s8
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_help_found
+    li t0, 4
+.Lsh_help_skip_entry:
+    lbu t1, 0(s8)
+    addi s8, s8, 1
+    bnez t1, .Lsh_help_skip_entry
+    addi t0, t0, -1
+    bnez t0, .Lsh_help_skip_entry
+    j .Lsh_help_lookup
+.Lsh_help_found:
+.Lsh_help_skip_name:
+    lbu t0, 0(s8)
+    addi s8, s8, 1
+    bnez t0, .Lsh_help_skip_name
+    la a0, .Lsh_help_usage_label
+    jal ra, .Lsh_puts
+    mv a0, s8
+    jal ra, .Lsh_puts
+    la a0, .Lsh_help_line_end
+    jal ra, .Lsh_puts
+    la a0, .Lsh_help_description_label
+    jal ra, .Lsh_puts
+.Lsh_help_skip_usage:
+    lbu t0, 0(s8)
+    addi s8, s8, 1
+    bnez t0, .Lsh_help_skip_usage
+    mv a0, s8
+    jal ra, .Lsh_puts
+    la a0, .Lsh_help_line_end
+    jal ra, .Lsh_puts
+    la a0, .Lsh_help_examples_label
+    jal ra, .Lsh_puts
+.Lsh_help_skip_summary:
+    lbu t0, 0(s8)
+    addi s8, s8, 1
+    bnez t0, .Lsh_help_skip_summary
+    mv a0, s8
+    jal ra, .Lsh_puts
+    j .Lsh_help_restore
+.Lsh_help_unknown_command:
+    la a0, .Lsh_help_unknown_text
+    jal ra, .Lsh_puts
+.Lsh_help_restore:
+    REG_LOAD s8, 2, sp
+    REG_LOAD s7, 1, sp
+    REG_LOAD ra, 0, sp
+    addi sp, sp, 32
     j .Lsh_done
 .Lsh_too_long:
     la a0, .Lsh_long_text
@@ -2006,6 +2248,7 @@ fault_task:
 .Lsh_newline_text: .asciz "\r\n"
 .Lsh_erase: .asciz "\b \b"
 .Lsh_help_cmd: .asciz "help"
+.Lsh_help_prefix: .asciz "help "
 .Lsh_clear_cmd: .asciz "clear"
 .Lsh_ps_cmd: .asciz "ps"
 .Lsh_ticks_cmd: .asciz "ticks"
@@ -2039,6 +2282,11 @@ fault_task:
 .Lsh_help_fault: .asciz "\r\n[PRUEBAS DE FALLO]\r\nfault [mem|cap|spin]          Demuestra aislamiento y preempción\r\n"
 .Lsh_help_hardware: .asciz "\r\n[HARDWARE]\r\nled on|off|toggle             Controla el LED\r\nled status                    Consulta el LED\r\nled blink <ms>|blink off      Parpadeo periódico\r\ni2c scan                      Busca dispositivos I2C\r\nbootsel                       Reinicia al cargador USB\r\n"
 .Lsh_help_footer: .asciz "\r\nLas flechas navegan el historial; Tab completa comandos.\r\n"
+.Lsh_help_usage_label: .asciz "Uso: "
+.Lsh_help_description_label: .asciz "Descripción: "
+.Lsh_help_examples_label: .asciz "Ejemplos:\r\n  "
+.Lsh_help_line_end: .asciz "\r\n"
+.Lsh_help_unknown_text: .asciz "Comando desconocido; ejecuta help\r\n"
 .Lsh_led_on_text: .asciz "LED on\r\n"
 .Lsh_led_off_text: .asciz "LED off\r\n"
 .Lsh_led_blink_started_text: .asciz "LED blink started\r\n"
@@ -2133,6 +2381,7 @@ fault_task:
 .Lsh_perm_none_text: .asciz "---"
 .Lsh_bootsel_unsupported_text: .asciz "BOOTSEL unsupported on this platform\r\n"
 .Lsh_completion_text: .asciz "Commands: help clear ps ticks uptime mon sleep fault sysinfo caps pmp bootsel grant led i2c scan\r\n"
+.Lsh_help_completion_text: .asciz "Help: help clear ps ticks sleep sysinfo uptime mon caps pmp grant fault led i2c bootsel\r\n"
 .Lsh_completion_list:
     .asciz "help"
     .asciz "clear"
@@ -2149,6 +2398,23 @@ fault_task:
     .asciz "grant"
     .asciz "led"
     .asciz "i2c scan"
+    .byte 0
+.Lsh_help_completion_list:
+    .asciz "help"
+    .asciz "clear"
+    .asciz "ps"
+    .asciz "ticks"
+    .asciz "sleep"
+    .asciz "sysinfo"
+    .asciz "uptime"
+    .asciz "mon"
+    .asciz "caps"
+    .asciz "pmp"
+    .asciz "grant"
+    .asciz "fault"
+    .asciz "led"
+    .asciz "i2c"
+    .asciz "bootsel"
     .byte 0
     .option pop
 "#,

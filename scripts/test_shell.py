@@ -123,6 +123,24 @@ def main():
                 or any(len(row) < 31 or row[30:31] == b" " for row in help_rows)
                 or pmp_row[30:] != b"Inspecciona regiones PMP"):
             raise RuntimeError("help descriptions are not aligned to the 30-character column")
+        output = command_output(b"help grant\n")
+        if (b"Uso: grant <slot> <target_task_id> <rights>" not in output
+                or "Descripción:".encode() not in output
+                or b"SYS_CAP_GRANT" not in output
+                or b"grant 3 4 R" not in output):
+            raise RuntimeError("help grant did not show usage, description and example")
+        output = command_output(b"help fault\n")
+        if (b"Uso: fault [mem|cap|spin]" not in output
+                or b"fault cap" not in output
+                or b"fault spin" not in output):
+            raise RuntimeError("help fault did not show usage and practical examples")
+        output = command_output(b"help inexistente\n")
+        if b"Comando desconocido" not in output or b"ejecuta help" not in output:
+            raise RuntimeError("unknown detailed-help command was not handled cleanly")
+        output = command_output(b"help gra\t\n")
+        if (b"help grant" not in output
+                or b"Uso: grant <slot> <target_task_id> <rights>" not in output):
+            raise RuntimeError("Tab did not complete a help subcommand")
         restart_qemu()
         output = command_output(b"clear\n", preserve_ansi=True)
         if b"\x1b[2J\x1b[H" not in output:

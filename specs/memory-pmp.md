@@ -130,6 +130,18 @@ and monitor scratch records remain on its private stack/BSS; no PMP entry,
 shared-code region, task-memory size, or U-mode permission is enlarged for
 telemetry.
 
+**REQ-PMP-008.** `kestrel-sh` command-help text is immutable and is not copied
+into task-private buffers or allocated from a heap. The live U-mode strings
+reside in the shared `.user.text` image covered by the existing 16 KiB RX
+shared-code PMP entry; they therefore consume only the image's existing
+shared-region capacity, not private task RAM. On RP2350 the selected linker
+layout copies that shared image into SRAM before execution. It does not place
+the strings in Flash XIP `.rodata`: ordinary `.rodata` is part of the kernel
+RAM image and is not accessible to U-mode under the current PMP policy. Any
+future move of these strings to Flash XIP must first define and verify an
+explicit read-only U-mode PMP mapping; do not broaden access to kernel
+`.rodata` or silently enlarge the current shared-code entry.
+
 ## RP2350 watchdog register access
 
 **REQ-PLAT-005.** The RP2350 watchdog and tick-generator registers are

@@ -98,6 +98,19 @@ Mode values are 1 (TOR) and 2 (NAPOT). Permission bits are read=1, write=2
 and execute=4. Only configured user regions are reported; PMP register
 encodings and kernel addresses are not.
 
+## Shell command help
+
+**REQ-SHELL-011.** `kestrel-sh` accepts `help` and `help <comando>`.
+`help` without an argument retains its existing two-column command table,
+including the description column at character 30. Detailed help is available
+for `help`, `clear`, `ps`, `ticks`, `sleep`, `sysinfo`, `uptime`, `mon`,
+`caps`, `pmp`, `grant`, `fault`, `led`, `i2c`, and `bootsel`. Each detailed
+entry prints its exact usage, a concise description, and executable examples.
+The descriptions identify relevant capabilities, task servers, and platform
+behavior where applicable; help itself makes no syscall and grants no
+authority. An unknown name prints `Comando desconocido` and suggests `help`.
+Tab completion after the `help ` prefix uses the same command-name set.
+
 **REQ-SYS-011.** `SYS_PMP_INFO` requires `SYSINFO` before inspecting the
 target, requested entry or destination. The target must be in
 `0..MAX_TASKS` and refer to a populated task slot; unpopulated slots return
