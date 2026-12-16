@@ -31,6 +31,23 @@ before pending notifications, as is any specific sender capability and its
 `RECV` right. A pending notification takes precedence over checking whether
 the authorized sender is a live peer.
 
+## User-space GPIO IPC
+
+**REQ-DRV-003.** GPIO is a user-space service, not a syscall. A client sends
+one synchronous IPC request to its `gpio_server` endpoint with the operation
+in `a1`: `1` (`SetHigh`), `2` (`SetLow`), `3` (`Toggle`) or `4` (`GetState`).
+the remaining payload words are ignored. The server replies using the
+sender-capability handle returned by `SYS_RECV` (local to `gpio_server`), with
+status `a1 = 0` and state `a2 = 1` for high or `a2 = 0` for low. Unknown
+operations receive `a1 = INVALID` and the current state in `a2`; the server
+remains available.
+
+The initial shell CSpace explicitly contains a `SEND|RECV` endpoint capability
+to `gpio_server`, and the server's CSpace authorizes the shell to send requests
+and receive replies. No U-mode client may address the server using a task ID
+in place of a local capability handle. QEMU and RP2350 implement the same
+message and reply protocol.
+
 ## Error values in `a0`
 
 **REQ-SYS-002.**

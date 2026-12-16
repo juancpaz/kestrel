@@ -23,6 +23,10 @@ hardware faults.
   catch-all deny. The linker and PMP hardware must implement the stated layout
   and encodings. Tests exercise representative violations; Kani reasons about
   selected range and permission arithmetic, not hardware enforcement.
+  On RP2350, only `gpio_server` receives the 32-byte SIO GPIO output window;
+  M-mode configures the GP25 mux and pad. The U-mode server is trusted to write
+  only the GP25 output bit because PMP cannot constrain individual register
+  bits. QEMU gives the server no MMIO and uses its IPC-backed simulated state.
 * **IRQ ownership:** `scheduler::run` rejects duplicate or unrepresentable
   IRQ owners. The scheduler records a claim until the owner acknowledges it or
   exits. IRQ waits and acknowledgements also require a matching capability;
@@ -57,7 +61,7 @@ operation belongs in the TCB:
 | `main::run_demo`, `tests::boot_hart_id_is_zero` | Read machine CSRs or execute WFI after boot on hart 0. |
 | `tests::set_uart_loopback` | Byte-wide volatile access to QEMU's UART MCR from M-mode outside task execution. |
 | `platform::qemu_virt::{read_counter, shutdown}` and `QemuVirt` HAL methods | Volatile accesses use the QEMU `virt` register map, correct widths and alignment; CSRs and WFI run in M-mode. RV32 counter and comparator operations require the documented split-register protocol. |
-| `platform::rp2350::{read32, write32}` and `Rp2350` HAL methods | Volatile accesses are limited to listed aligned RP2350 registers; M-mode owns the Hazard3 interrupt CSRs. UART0 access control permits core 0, and PMP further restricts user access. Oscillator, clocks, reset, GPIO, IRQ and timer behavior depend on board hardware and reset state. |
+| `platform::rp2350::{read32, write32}` and `Rp2350` HAL methods | Volatile accesses are limited to listed aligned RP2350 registers; M-mode owns the Hazard3 interrupt CSRs. UART0 access control permits core 0, and PMP further restricts user access. GP25 pad isolation, function selection and initial output state depend on the RP2350 register map and board wiring. Oscillator, clocks, reset, IRQ and timer behavior depend on board hardware and reset state. |
 | `pmp::{write_config, read_config, sync_pmp, init, activate, assert_configured}` | M-mode PMP CSR and fence operations depend on valid linker bounds, checked encodings, the QEMU CPU's PMP implementation and ordered context switching. |
 | RP2350 `pmp::{init, activate, assert_configured}` | Hazard3 supports the configured NAPOT encodings, 32-byte granularity, entry priority and catch-all denial. Linker bounds, PMP CSR readback and ordered context switches are required; readback alone does not establish hardware isolation. |
 | `task::Task::new` | Zeroes the validated linker-reserved private task slot before U-mode execution. |
@@ -70,12 +74,12 @@ operation belongs in the TCB:
 caller obligations; the Kani-only substitute for `run_context` does not execute
 hardware. `unsafe extern` declarations denote external assembly entry points;
 their safety is established by the actual call sites, not by their types alone.
-`global_asm!` in `boot`, `arch`, `trap`, `user`, `user_ipc_tests`,
-`user_uart`, and `user_shell` is also trusted even though it does not appear
-as a Rust `unsafe` block. Assembly correctness, stack alignment, privilege transitions, hardware
-memory ordering and the absence of re-entrant scheduler accesses require
-independent review and target-specific evidence. On RP2350, `boot::_flash_start`
-copies the linked image from XIP flash into SRAM before executing it. The
+`global_asm!` in `boot`, `arch`, `trap`, `user`, `user_ipc_tests`, `user_uart`,
+`user_gpio` and `user_shell` is also trusted even though it does not appear as
+a Rust `unsafe` block. Assembly correctness, stack alignment, privilege
+transitions, hardware memory ordering and the absence of re-entrant scheduler
+accesses require independent review and target-specific evidence. On RP2350,
+`boot::_flash_start` copies the linked image from XIP flash into SRAM before executing it. The
 boot ROM, flash configuration and boot block are trusted; RISC-V secure boot
 is not provided. Hazard3 reports `mtval = 0`, so the faulting address is not
 available. The RP2350 image has only been build-checked: boot, UART, timer,

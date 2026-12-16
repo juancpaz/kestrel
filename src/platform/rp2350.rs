@@ -6,6 +6,9 @@ use super::PlatformHal;
 
 const UART: usize = 0x4007_0000;
 const SIO: usize = 0xd000_0000;
+const GPIO25_CTRL: usize = 0x4002_80cc;
+const GPIO25_PAD: usize = 0x4003_8068;
+const GPIO25_MASK: u32 = 1 << 25;
 const MTIME: usize = SIO + 0x1b0;
 const MTIMECMP: usize = SIO + 0x1b8;
 const UART_IRQ: u32 = 33;
@@ -43,9 +46,15 @@ fn write32(address: usize, value: u32) {
             | 0x4002_3000
             | 0x4002_8004
             | 0x4002_800c
+            | 0x4002_80cc
             | 0x4003_8004
             | 0x4003_8008
+            | 0x4003_8068
             | 0x4006_00a0
+            | 0xd000_0014
+            | 0xd000_0018
+            | 0xd000_001c
+            | 0xd000_0024
             | 0x4007_0000
             | 0x4007_0024
             | 0x4007_0028
@@ -94,6 +103,10 @@ impl PlatformHal for Rp2350 {
         write32(CLOCKS + 0x48, 1 << 11);
         write32(RESETS + 0x3000, reset_bits);
         while read32(RESETS + 8) & reset_bits != reset_bits {}
+        write32(GPIO25_PAD, 1 << 6);
+        write32(GPIO25_CTRL, 5);
+        write32(SIO + 0x18, GPIO25_MASK);
+        write32(SIO + 0x24, GPIO25_MASK);
         write32(0x4002_8004, 2);
         write32(0x4002_800c, 2);
         write32(0x4003_8004, 0x50);

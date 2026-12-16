@@ -35,7 +35,10 @@ pub fn task_range(slot: usize) -> (usize, usize) {
 }
 
 pub fn validate_mmio(region: MmioRegion) {
-    assert_eq!(region, MmioRegion::UART, "unsupported MMIO region");
+    assert!(
+        region == MmioRegion::UART || region == MmioRegion::GPIO,
+        "unsupported MMIO region"
+    );
     encode(region.start, region.size);
 }
 

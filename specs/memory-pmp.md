@@ -9,8 +9,12 @@ its existing 12 KiB TOR layout. RP2350 implements eight configurable PMP
 entries with 32-byte minimum granularity and hardwired U-mode-permissive ROM,
 peripheral and SIO entries. A lower-numbered dynamically configured catch-all
 deny entry must override those defaults, except where an explicit user code,
-private RAM or UART MMIO grant has higher priority. The full UART register
-window needed by the PL011 driver is granted exclusively to the server.
+private RAM or UART/GPIO MMIO grant has higher priority. The full UART register
+window needed by the PL011 driver is granted exclusively to the server. The
+aligned 32-byte SIO GPIO output window at `0xd0000000` is granted RW/NX only to
+`gpio_server`; its code writes only GP25's bit in the set/clear/xor aliases.
+`IO_BANK0` and `PADS_BANK0` are configured by M-mode platform initialization,
+not mapped to U-mode.
 
 **REQ-PMP-001.**
 `src/linker.ld` places the image at `0x80000000`. Boundaries below refer to
@@ -49,13 +53,15 @@ This enforces W^X for the mapped user code, private data/stack, and granted
 MMIO. Other tasks' private regions and kernel memory are not accessible to
 U-mode. Addresses in `pmpaddr` are encoded with the architectural `>> 2`;
 RV64 configures these entries through `pmpcfg0`, and RV32 through `pmpcfg0`
-and `pmpcfg1`. RP2350 instead uses NAPOT entries 0, 1 and 2 for code,
-private RAM and optional UART, followed by catch-all deny in entry 3.
+and `pmpcfg1`. RP2350 instead uses NAPOT entries 0, 1 and 2 for code, private RAM and one
+optional UART or GPIO MMIO grant, followed by catch-all deny in entry 3.
 
 **REQ-PMP-003.** At scheduler setup, an MMIO grant must have a power-of-two
 size, be aligned to its size, not overflow, and not overlap another task's
 grant. A task has at most one grant. QEMU requires at least eight bytes and an
-end at or below `_text_start`; RP2350 permits only the 128-byte UART0 window.
+end at or below `_text_start`; RP2350 permits only the 128-byte UART0 window or
+the aligned 32-byte SIO GPIO output window. The GPIO window is exclusive to
+task 3 (`gpio_server`); no other task receives that mapping.
 On activation the kernel disables the old MMIO grant, replaces the
 private-region bounds and MMIO address, installs the new permissions, and
 checks the resulting PMP registers. Thus a grant is accessible only while its

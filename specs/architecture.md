@@ -19,18 +19,24 @@ them. User code is linked into the image; there is no process loader or
 user-facing task-creation syscall. Trap entry saves the general registers on a
 trusted kernel stack and restores the selected user context before `mret`.
 
-The normal boot starts the IRQ-owning UART server, an interactive shell and a
-fault demonstration task in U-mode. The shell has task-inspection, UART
-endpoint and fault-trigger capabilities but no MMIO grant; it uses synchronous IPC for UART input and
-output. The server and shell continue waiting for input rather than shutting
-down after the banner. Kernel diagnostic output still uses the platform's
-polling console.
+The normal boot starts the IRQ-owning UART server, an interactive shell, a
+fault demonstration task and `gpio_server` in U-mode. The shell has
+task-inspection, UART endpoint, fault-trigger and GPIO endpoint capabilities
+but no MMIO grant; it uses synchronous IPC for UART input/output and GPIO
+requests. The servers and shell continue waiting for input rather than
+shutting down after the banner. Kernel diagnostic output still uses the
+platform's polling console.
 
 **REQ-SHELL-001.** `kestrel-sh` displays `kestrel> `, accepts bounded lines
 without heap allocation, echoes input and supports backspace, carriage return
 and line feed. `help`, `ps`, `ticks`, `sleep <ms>` and `fault` are built in.
 `ps` uses only `SYS_TASK_INFO`; `ticks` and `sleep` use the time syscalls.
 Malformed or overflowing sleep arguments are rejected without sleeping.
+
+**REQ-SHELL-003.** `kestrel-sh` implements `led on`, `led off`, `led toggle`
+and `led status` as synchronous IPC requests to `gpio_server`. Its initial
+CSpace contains an explicit `SEND|RECV` endpoint capability to task 3; it has
+no direct GPIO/SIO MMIO mapping.
 
 **REQ-SHELL-002.** `fault` activates a preconfigured isolated task by IPC.
 That task attempts a store outside its PMP region and is terminated by the
@@ -52,15 +58,17 @@ cannot manufacture authority not already installed in that caller's CSpace.
 Handles are local indices, not cryptographic or globally unique tokens.
 
 **REQ-CAP-002.** The M-mode boot configuration installs capabilities explicitly.
-In normal boot, the shell has `SEND|RECV` for the UART server, `SYSINFO`, and
+In normal boot, the shell has `SEND|RECV` for the UART server, `SYSINFO`,
 `SEND|RECV` for the singleton `FaultTrigger` (the preconfigured fault task in
-slot 2). The UART server has `SEND|RECV` for the shell and `IRQ_CLAIM` for its
-owned UART IRQ. The fault task has `RECV` for the shell. No other authority,
-including `GRANT`, is installed in these tasks. The singleton trigger does not
-create or restart tasks and cannot address an arbitrary task slot.
-The server uses handle 1 for the shell and 4 for the IRQ; the shell uses
-handles 0 for UART, 2 for the trigger, and 5 for `SysInfo`; the fault task
-uses handle 1 for the shell. These assignments are specific to normal boot.
+slot 2), and `SEND|RECV` for `gpio_server` (task 3). The UART server has
+`SEND|RECV` for the shell and `IRQ_CLAIM` for its owned UART IRQ. The fault
+task and `gpio_server` have `RECV` for the shell, and `gpio_server` has `SEND`
+for its authorized reply. No other authority, including `GRANT`, is installed
+in these tasks. The singleton trigger does not create or restart tasks and
+cannot address an arbitrary task slot. The UART server uses handle 1 for the
+shell and 4 for the IRQ; the shell uses handles 0 for UART, 2 for the trigger,
+5 for `SysInfo` and 6 for `gpio_server`; the fault task and `gpio_server` use
+handle 1 for the shell. These assignments are specific to normal boot.
 
 **REQ-CAP-003.** `SYS_CAP_GRANT` copies a capability only when its source has
 `GRANT` and the caller also holds a `SEND` endpoint to the live destination
@@ -70,6 +78,23 @@ an occupied entry. No revocation, capability deletion, or delegation consent
 protocol is provided. A recipient can be denied further slots by a task
 holding `SEND` to it; granting does not alter PMP mappings
 or IRQ ownership.
+
+## User-space GPIO driver
+
+**REQ-DRV-001.** Normal boot starts `gpio_server` as task 3 in U-mode. It
+accepts synchronous IPC only from clients authorized by its CSpace. On
+`platform-rp2350`, only this task receives the dedicated RW, non-executable
+SIO GPIO register window needed to change GPIO output state. The shell, UART
+server, fault task and other tasks receive no access to the GPIO/SIO registers.
+Platform initialization configures the GP25 pad and selects the SIO function
+before user tasks start; this mux configuration remains M-mode-only. The
+server code changes only GP25's output bit.
+
+**REQ-DRV-002.** The server implements the `SetHigh`, `SetLow`, `Toggle` and
+`GetState` requests described in [the GPIO IPC ABI](syscalls.md#user-space-gpio-ipc).
+`platform-qemu` uses the identical IPC protocol and an in-server simulated
+state, initially off, so the complete user-mode service flow is testable
+without granting GPIO MMIO.
 
 ## Platform boundary
 
@@ -87,8 +112,10 @@ executes from main SRAM starting at `0x20000000`. Its boot block identifies a
 RISC-V executable; startup initializes the RAM image before running the
 kernel. The UART server uses UART0 PL011 at `0x40070000`. The 64-bit machine
 timer is in the secure SIO at `0xd0000000`. UART0 uses physical interrupt 33;
-notification masks retain physical IRQ numbers. Unsupported interrupt sources
-must be rejected.
+notification masks retain physical IRQ numbers. Platform initialization
+disables isolation on the GP25 pad in `PADS_BANK0`, selects SIO in
+`IO_BANK0`, enables GP25 output in SIO and initializes it low. Unsupported
+interrupt sources must be rejected.
 
 **REQ-PLAT-003.** `make build-rp2350` builds an RV32 Pico 2 image and produces
 a UF2 with the RP2350 RISC-V family identifier. `make check-rp2350`, Clippy and

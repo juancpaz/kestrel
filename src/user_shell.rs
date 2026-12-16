@@ -97,6 +97,22 @@ shell_task:
     jal ra, .Lsh_equal
     bnez a0, .Lsh_fault
     mv a0, s0
+    la a1, .Lsh_led_on_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_led_on
+    mv a0, s0
+    la a1, .Lsh_led_off_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_led_off
+    mv a0, s0
+    la a1, .Lsh_led_toggle_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_led_toggle
+    mv a0, s0
+    la a1, .Lsh_led_status_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_led_status
+    mv a0, s0
     la a1, .Lsh_sleep_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_bad_sleep
@@ -249,6 +265,37 @@ shell_task:
     bne t0, t1, .Lsh_fail
     la a0, .Lsh_fault_text
     jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_led_on:
+    li s4, {gpio_set_high}
+    j .Lsh_led_request
+.Lsh_led_off:
+    li s4, {gpio_set_low}
+    j .Lsh_led_request
+.Lsh_led_toggle:
+    li s4, {gpio_toggle}
+    j .Lsh_led_request
+.Lsh_led_status:
+    li s4, {gpio_get_state}
+.Lsh_led_request:
+    li a0, 6
+    mv a1, s4
+    li a7, {send}
+    ecall
+    bnez a0, .Lsh_fail
+    li a0, 6
+    li a7, {recv}
+    ecall
+    li t0, 6
+    bne a0, t0, .Lsh_fail
+    bnez a1, .Lsh_fail
+    beqz a2, .Lsh_led_print_off
+    la a0, .Lsh_led_on_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_led_print_off:
+    la a0, .Lsh_led_off_text
+    jal ra, .Lsh_puts
 .Lsh_done:
     li s1, 0
     li s6, 0
@@ -369,9 +416,15 @@ fault_task:
 .Lsh_ps_cmd: .asciz "ps"
 .Lsh_ticks_cmd: .asciz "ticks"
 .Lsh_fault_cmd: .asciz "fault"
+.Lsh_led_on_cmd: .asciz "led on"
+.Lsh_led_off_cmd: .asciz "led off"
+.Lsh_led_toggle_cmd: .asciz "led toggle"
+.Lsh_led_status_cmd: .asciz "led status"
 .Lsh_sleep_cmd: .asciz "sleep"
 .Lsh_sleep_prefix: .asciz "sleep "
-.Lsh_help_text: .asciz "help ps ticks sleep <ms> fault\r\n"
+.Lsh_help_text: .asciz "help ps ticks sleep <ms> fault led on|off|toggle|status\r\n"
+.Lsh_led_on_text: .asciz "LED on\r\n"
+.Lsh_led_off_text: .asciz "LED off\r\n"
 .Lsh_long_text: .asciz "line too long\r\n"
 .Lsh_unknown_text: .asciz "unknown command\r\n"
 .Lsh_bad_sleep_text: .asciz "invalid sleep duration\r\n"
@@ -397,6 +450,10 @@ fault_task:
     write = const crate::user_uart::CMD_UART_WRITE,
     max_tasks = const crate::task::MAX_TASKS,
     word_bytes = const core::mem::size_of::<usize>(),
+    gpio_set_high = const crate::user_gpio::CMD_GPIO_SET_HIGH,
+    gpio_set_low = const crate::user_gpio::CMD_GPIO_SET_LOW,
+    gpio_toggle = const crate::user_gpio::CMD_GPIO_TOGGLE,
+    gpio_get_state = const crate::user_gpio::CMD_GPIO_GET_STATE,
 );
 
 extern "C" {

@@ -52,8 +52,26 @@ def main():
     try:
         wait_prompt()
         output = command_output(b"help\n")
-        if b"help ps ticks sleep <ms> fault" not in output:
+        if b"help ps ticks sleep <ms> fault led on|off|toggle|status" not in output:
             raise RuntimeError("help output is incomplete")
+        output = command_output(b"led status\n")
+        if b"LED off" not in output:
+            raise RuntimeError("LED status did not report the initial off state")
+        output = command_output(b"led on\n")
+        if b"LED on" not in output:
+            raise RuntimeError("LED on command did not update the simulated state")
+        output = command_output(b"led status\n")
+        if b"LED on" not in output:
+            raise RuntimeError("LED status did not report the on state")
+        output = command_output(b"led toggle\n")
+        if b"LED off" not in output:
+            raise RuntimeError("LED toggle did not update the simulated state")
+        output = command_output(b"led toggle\n")
+        if b"LED on" not in output:
+            raise RuntimeError("LED toggle did not turn the simulated state back on")
+        output = command_output(b"led off\n")
+        if b"LED off" not in output:
+            raise RuntimeError("LED off command did not update the simulated state")
         output = command_output(b"ps\n")
         if not re.search(rb"1 Running [0-9a-f]{16} [0-9a-f]{16}", output):
             raise RuntimeError("ps did not report the running shell")
@@ -78,7 +96,8 @@ def main():
         if b"invalid sleep duration" not in output:
             raise RuntimeError("missing sleep argument was not rejected")
         output = command_output(b"helx\x7fp\r\n")
-        if b"help ps ticks sleep <ms> fault" not in output or b"\b \b" not in output:
+        if (b"help ps ticks sleep <ms> fault led on|off|toggle|status" not in output
+                or b"\b \b" not in output):
             raise RuntimeError("line editing or CRLF handling failed")
         output = command_output(b"fault\n")
         if b"fault task Terminated" not in output:

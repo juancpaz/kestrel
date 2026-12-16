@@ -59,6 +59,8 @@ mod trap {
 }
 #[cfg(not(kani))]
 mod user;
+#[cfg(not(kani))]
+mod user_gpio;
 #[cfg(kani)]
 mod plic {
     pub const UART_IRQ: u32 = 10;
@@ -182,6 +184,11 @@ fn run_demo() -> ! {
         CapRights::SEND.union(CapRights::RECV),
     );
     server_caps.slots[4] = Capability::new(CapObject::Irq(plic::UART_IRQ), CapRights::IRQ_CLAIM);
+    let mut gpio_caps = CSpace::EMPTY;
+    gpio_caps.slots[1] = Capability::new(
+        CapObject::TaskEndpoint(1),
+        CapRights::SEND.union(CapRights::RECV),
+    );
     let mut shell_caps = CSpace::EMPTY;
     shell_caps.slots[0] = Capability::new(
         CapObject::TaskEndpoint(0),
@@ -192,6 +199,10 @@ fn run_demo() -> ! {
         CapRights::SEND.union(CapRights::RECV),
     );
     shell_caps.slots[5] = Capability::new(CapObject::SysInfo, CapRights::SYSINFO);
+    shell_caps.slots[6] = Capability::new(
+        CapObject::TaskEndpoint(3),
+        CapRights::SEND.union(CapRights::RECV),
+    );
     let mut fault_caps = CSpace::EMPTY;
     fault_caps.slots[1] = Capability::new(CapObject::TaskEndpoint(1), CapRights::RECV);
 
@@ -219,6 +230,18 @@ fn run_demo() -> ! {
             owned_irq: None,
             cpu_budget_ticks: None,
             cspace: fault_caps,
+        },
+        task::TaskSpec {
+            entry: user_gpio::gpio_server_task as *const () as usize,
+            priority: 2,
+            mmio: if cfg!(feature = "platform-rp2350") {
+                Some(task::MmioRegion::GPIO)
+            } else {
+                None
+            },
+            owned_irq: None,
+            cpu_budget_ticks: None,
+            cspace: gpio_caps,
         },
     ]);
     panic!(
@@ -925,6 +948,36 @@ mod tests {
         spec.cspace.slots[4] = Capability::new(CapObject::Irq(10), CapRights::NONE);
         let report = crate::scheduler::run(&[spec]);
         assert_success(report.tasks[0]);
+    }
+
+    #[test_case]
+    fn gpio_server_rejects_unauthorized_sender() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+        let mut sender = ipc_spec(crate::user_gpio::gpio_unauthorized_sender, 9);
+        sender.cspace = CSpace::EMPTY;
+        sender.cspace.slots[0] = Capability::new(CapObject::TaskEndpoint(1), CapRights::RECV);
+        let mut server = ipc_spec(crate::user_gpio::gpio_server_task, 1);
+        server.cspace = CSpace::EMPTY;
+        server.cspace.slots[1] = Capability::new(
+            CapObject::TaskEndpoint(0),
+            CapRights::SEND.union(CapRights::RECV),
+        );
+        let report = crate::scheduler::run(&[sender, server]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+        assert_eq!(report.tasks[1].unwrap().result.unwrap().detail, 0);
+    }
+
+    #[test_case]
+    fn user_gpio_mmio_is_denied_without_grant() {
+        let report = crate::scheduler::run(&[ipc_spec(crate::user_gpio::gpio_mmio_write_probe, 1)]);
+        assert_eq!(
+            report.tasks[0].unwrap().result,
+            Some(crate::task::TaskResult {
+                cause: 7,
+                detail: crate::task::MmioRegion::GPIO.start + 0x14
+            })
+        );
     }
 
     #[test_case]

@@ -35,6 +35,11 @@ impl MmioRegion {
         start: Platform::UART_BASE,
         size: Platform::UART_SIZE,
     };
+
+    pub const GPIO: Self = Self {
+        start: 0xd000_0000,
+        size: 32,
+    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
