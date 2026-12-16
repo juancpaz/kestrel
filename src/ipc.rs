@@ -19,6 +19,8 @@ pub const CAP_SPACE_FULL: usize = usize::MAX - 3;
 pub const NOT_FOUND: usize = usize::MAX - 4;
 pub const ERR_PERMISSION_DENIED: usize = usize::MAX - 5;
 pub const ERR_INVALID_CAP: usize = usize::MAX - 6;
+#[cfg(feature = "platform-qemu")]
+pub const ERR_UNSUPPORTED: usize = usize::MAX - 7;
 pub const OK: usize = 0;
 
 pub fn capability_error(error: crate::cap::CapError) -> usize {

@@ -198,7 +198,10 @@ fn run_demo() -> ! {
         CapObject::FaultTrigger,
         CapRights::SEND.union(CapRights::RECV),
     );
-    shell_caps.slots[5] = Capability::new(CapObject::SysInfo, CapRights::SYSINFO);
+    shell_caps.slots[5] = Capability::new(
+        CapObject::SysInfo,
+        CapRights::SYSINFO.union(CapRights::REBOOT),
+    );
     shell_caps.slots[6] = Capability::new(
         CapObject::TaskEndpoint(3),
         CapRights::SEND.union(CapRights::RECV),
@@ -818,6 +821,31 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test_case]
+    fn diagnostics_reject_nonwritable_output_pointers() {
+        for entry in [
+            crate::user::user_diagnostics_sysinfo_bad_pointer as unsafe extern "C" fn(),
+            crate::user::user_diagnostics_cap_info_bad_pointer,
+            crate::user::user_diagnostics_pmp_info_bad_pointer,
+        ] {
+            let mut spec = ipc_spec(entry, 1);
+            spec.cspace.slots[5] = crate::cap::Capability::new(
+                crate::cap::CapObject::SysInfo,
+                crate::cap::CapRights::SYSINFO,
+            );
+            let report = crate::scheduler::run(&[spec]);
+            assert_success(report.tasks[0]);
+        }
+    }
+
+    #[test_case]
+    fn diagnostics_require_cspace_authority() {
+        let mut spec = ipc_spec(crate::user::user_diagnostics_unauthorized, 1);
+        spec.cspace = crate::cap::CSpace::EMPTY;
+        let report = crate::scheduler::run(&[spec]);
+        assert_success(report.tasks[0]);
     }
 
     fn assert_block_and_wake(report: &crate::scheduler::Report) {

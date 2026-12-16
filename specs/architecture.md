@@ -29,9 +29,10 @@ platform's polling console.
 
 **REQ-SHELL-001.** `kestrel-sh` displays `kestrel> `, accepts bounded lines
 without heap allocation, echoes input and supports backspace, carriage return
-and line feed. `help`, `ps`, `ticks`, `sleep <ms>` and `fault` are built in.
-`ps` uses only `SYS_TASK_INFO`; `ticks` and `sleep` use the time syscalls.
-Malformed or overflowing sleep arguments are rejected without sleeping.
+and line feed. `help`, `ps`, `ticks`, `sleep <ms>`, `fault`, `sysinfo`,
+`caps`, `pmp`, and `bootsel` are built in. `ps` uses only `SYS_TASK_INFO`;
+`ticks` and `sleep` use the time syscalls. Malformed or overflowing sleep
+arguments are rejected without sleeping.
 
 **REQ-SHELL-003.** `kestrel-sh` implements `led on`, `led off`, `led toggle`
 and `led status` as synchronous IPC requests to `gpio_server`. Its initial
@@ -51,23 +52,25 @@ the existing scheduler does not restart terminated task slots, and subsequent
 A native-word `CapHandle` is an index in the calling task's CSpace, not an
 object ID or a pointer. Slots contain an object (`TaskEndpoint(task ID)`,
 `Irq(IRQ)`, `SysInfo`, `FaultTrigger`, or `Empty`) and rights (`SEND`, `RECV`,
-`IRQ_CLAIM`, `SYSINFO`, `GRANT`). U-mode cannot write its CSpace. A handle
+`IRQ_CLAIM`, `SYSINFO`, `GRANT`, `REBOOT`). U-mode cannot write its CSpace. A handle
 outside the table, an empty slot, or an object of the wrong kind is invalid;
 a valid object without the required right is denied. Guessing a slot number
 cannot manufacture authority not already installed in that caller's CSpace.
 Handles are local indices, not cryptographic or globally unique tokens.
 
 **REQ-CAP-002.** The M-mode boot configuration installs capabilities explicitly.
-In normal boot, the shell has `SEND|RECV` for the UART server, `SYSINFO`,
+In normal boot, the shell has `SEND|RECV` for the UART server, `SYSINFO|REBOOT`,
 `SEND|RECV` for the singleton `FaultTrigger` (the preconfigured fault task in
 slot 2), and `SEND|RECV` for `gpio_server` (task 3). The UART server has
 `SEND|RECV` for the shell and `IRQ_CLAIM` for its owned UART IRQ. The fault
 task and `gpio_server` have `RECV` for the shell, and `gpio_server` has `SEND`
-for its authorized reply. No other authority, including `GRANT`, is installed
-in these tasks. The singleton trigger does not create or restart tasks and
+for its authorized reply. No other authority, including `GRANT`, is installed;
+the shell's `SysInfo` capability is the only one with `REBOOT`. The singleton
+trigger does not create or restart tasks and
 cannot address an arbitrary task slot. The UART server uses handle 1 for the
 shell and 4 for the IRQ; the shell uses handles 0 for UART, 2 for the trigger,
-5 for `SysInfo` and 6 for `gpio_server`; the fault task and `gpio_server` use
+5 for `SysInfo` and 6 for `gpio_server`; the shell's `SysInfo` capability
+also has `REBOOT`; the fault task and `gpio_server` use
 handle 1 for the shell. These assignments are specific to normal boot.
 
 **REQ-CAP-003.** `SYS_CAP_GRANT` copies a capability only when its source has
@@ -78,6 +81,12 @@ an occupied entry. No revocation, capability deletion, or delegation consent
 protocol is provided. A recipient can be denied further slots by a task
 holding `SEND` to it; granting does not alter PMP mappings
 or IRQ ownership.
+
+**REQ-SHELL-004.** `sysinfo`, `caps`, and `pmp` display only the calling
+shell's system, capability, and active PMP snapshots through the bounded
+introspection syscalls. Output uses fixed columns and does not require heap
+allocation. `bootsel` invokes the authorized reboot syscall; on QEMU it
+prints the unsupported result and returns to the prompt.
 
 ## User-space GPIO driver
 

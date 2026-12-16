@@ -22,6 +22,7 @@ impl CapRights {
     pub const IRQ_CLAIM: Self = Self(4);
     pub const SYSINFO: Self = Self(8);
     pub const GRANT: Self = Self(16);
+    pub const REBOOT: Self = Self(32);
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -29,6 +30,14 @@ impl CapRights {
 
     pub const fn contains(self, required: Self) -> bool {
         self.0 & required.0 == required.0
+    }
+
+    pub const fn intersects(self, rights: Self) -> bool {
+        self.0 & rights.0 != 0
+    }
+
+    pub const fn bits(self) -> u8 {
+        self.0
     }
 
     pub const fn attenuate(self, requested: usize) -> Self {
@@ -40,6 +49,33 @@ impl CapRights {
 pub struct Capability {
     pub object: CapObject,
     pub rights: CapRights,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct CapSnapshot {
+    pub slot: u64,
+    pub object_kind: u64,
+    pub target_id: u64,
+    pub rights_mask: u64,
+}
+
+impl CapSnapshot {
+    fn new(slot: usize, capability: Capability) -> Self {
+        let (object_kind, target_id) = match capability.object {
+            CapObject::Empty => unreachable!("empty capabilities are not observable"),
+            CapObject::TaskEndpoint(id) => (1, id),
+            CapObject::Irq(irq) => (2, irq as usize),
+            CapObject::SysInfo => (3, 0),
+            CapObject::FaultTrigger => (4, FAULT_TASK_ID),
+        };
+        Self {
+            slot: slot as u64,
+            object_kind,
+            target_id: target_id as u64,
+            rights_mask: u64::from(capability.rights.bits()),
+        }
+    }
 }
 
 impl Capability {
@@ -121,6 +157,23 @@ impl CSpace {
             return Err(CapError::Denied);
         }
         Ok(())
+    }
+
+    pub fn has_sysinfo(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|cap| cap.object == CapObject::SysInfo && cap.rights.contains(CapRights::SYSINFO))
+    }
+
+    pub fn has_any_right(&self, rights: CapRights) -> bool {
+        self.slots
+            .iter()
+            .any(|cap| cap.object != CapObject::Empty && cap.rights.intersects(rights))
+    }
+
+    pub fn snapshot(&self, slot: usize) -> Result<CapSnapshot, CapError> {
+        let capability = self.get(slot)?;
+        Ok(CapSnapshot::new(slot, capability))
     }
 
     pub fn receiver_handle(&self, peer: usize) -> Option<CapHandle> {

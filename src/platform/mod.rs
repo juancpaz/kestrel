@@ -10,10 +10,32 @@ pub use qemu_virt::QemuVirt as Platform;
 #[cfg(feature = "platform-rp2350")]
 pub use rp2350::Rp2350 as Platform;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootSelectError {
+    #[cfg(feature = "platform-qemu")]
+    Unsupported,
+    #[cfg(feature = "platform-rp2350")]
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct SystemInfo {
+    pub architecture: u64,
+    pub platform: u64,
+    pub pmp_mode: u64,
+    pub timer_frequency_hz: u64,
+    pub max_tasks: u64,
+    pub syscall_abi_version: u64,
+    pub shell_protocol_version: u64,
+}
+
 pub trait PlatformHal {
     const UART_BASE: usize;
     const UART_IRQ: u32;
     const UART_SIZE: usize;
+    const PLATFORM_ID: u64;
+    const PMP_MODE: u64;
 
     fn early_init();
     fn debug_putc(byte: u8);
@@ -25,6 +47,7 @@ pub trait PlatformHal {
     fn irq_enable(irq: u32, enabled: bool);
     fn irq_claim() -> Option<u32>;
     fn irq_complete(irq: u32);
+    fn boot_select() -> Result<(), BootSelectError>;
     fn shutdown_ok() -> !;
     fn shutdown_fail(code: NonZeroU8) -> !;
 }

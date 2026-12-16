@@ -18,6 +18,23 @@ const ALL_PHYSICAL_ADDRESSES: usize = usize::MAX;
 const CONFIG_LO: usize = (USER_RW << 24) | (USER_RX << 8);
 const CONFIG_HI: usize = DENY_NAPOT << 8;
 pub const TASK_MEMORY_SIZE: usize = 12 * 1024;
+pub const MAX_PMP_REGIONS: usize = 6;
+
+const SNAPSHOT_TOR: u64 = 1;
+const SNAPSHOT_NAPOT: u64 = 2;
+const SNAPSHOT_READ: u64 = 1;
+const SNAPSHOT_WRITE: u64 = 2;
+const SNAPSHOT_EXECUTE: u64 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct PmpRegionSnapshot {
+    pub index: u64,
+    pub base_addr: u64,
+    pub size_bytes: u64,
+    pub mode: u64,
+    pub permissions: u64,
+}
 
 #[cfg(not(kani))]
 extern "C" {
@@ -27,6 +44,60 @@ extern "C" {
     static _user_code_end: u8;
     static _user_end: u8;
     static _user_tasks_end: u8;
+}
+
+#[cfg(not(kani))]
+pub fn region_snapshot(
+    slot: usize,
+    mmio: Option<MmioRegion>,
+    index: usize,
+) -> Option<PmpRegionSnapshot> {
+    let code_start = addr_of!(_user_start) as usize;
+    let code_end = addr_of!(_user_code_end) as usize;
+    let (base_addr, size_bytes, mode, permissions) = match index {
+        1 => (
+            code_start as u64,
+            code_end.checked_sub(code_start)? as u64,
+            SNAPSHOT_TOR,
+            SNAPSHOT_READ | SNAPSHOT_EXECUTE,
+        ),
+        3 => {
+            let (start, end) = task_range(slot);
+            (
+                start as u64,
+                end.checked_sub(start)? as u64,
+                SNAPSHOT_TOR,
+                SNAPSHOT_READ | SNAPSHOT_WRITE,
+            )
+        }
+        4 => {
+            let region = mmio?;
+            (
+                region.start as u64,
+                region.size as u64,
+                SNAPSHOT_NAPOT,
+                SNAPSHOT_READ | SNAPSHOT_WRITE,
+            )
+        }
+        5 => (
+            0,
+            if usize::BITS == 64 {
+                1u64 << 56
+            } else {
+                1u64 << 32
+            },
+            SNAPSHOT_NAPOT,
+            0,
+        ),
+        _ => return None,
+    };
+    Some(PmpRegionSnapshot {
+        index: index as u64,
+        base_addr,
+        size_bytes,
+        mode,
+        permissions,
+    })
 }
 
 #[cfg(not(kani))]

@@ -12,6 +12,10 @@ const GPIO25_MASK: u32 = 1 << 25;
 const MTIME: usize = SIO + 0x1b0;
 const MTIMECMP: usize = SIO + 0x1b8;
 const UART_IRQ: u32 = 33;
+const ROM_TABLE_LOOKUP_ENTRY: usize = 0x7dfa;
+const ROM_FUNC_REBOOT: u32 = 0x4252;
+const ROM_FUNC_RISCV: u32 = 1;
+const REBOOT_BOOTSEL_NO_RETURN: u32 = 0x102;
 
 pub struct Rp2350;
 
@@ -84,6 +88,8 @@ impl PlatformHal for Rp2350 {
     const UART_BASE: usize = UART;
     const UART_IRQ: u32 = UART_IRQ;
     const UART_SIZE: usize = 128;
+    const PLATFORM_ID: u64 = 2;
+    const PMP_MODE: u64 = 2;
 
     fn early_init() {
         const XOSC: usize = 0x4004_8000;
@@ -181,6 +187,37 @@ impl PlatformHal for Rp2350 {
 
     fn irq_complete(irq: u32) {
         Self::irq_enable(irq, true);
+    }
+
+    fn boot_select() -> Result<(), super::BootSelectError> {
+        type RomTableLookup = unsafe extern "C" fn(u32, u32) -> *const ();
+        type RomReboot = unsafe extern "C" fn(u32, u32, u32, u32) -> i32;
+
+        // SAFETY: RP2350 RISC-V exposes the ROM lookup entry as a halfword at
+        // 0x7dfa; this aligned ROM address is readable from M-mode.
+        let lookup_address =
+            unsafe { read_volatile(ROM_TABLE_LOOKUP_ENTRY as *const u16) } as usize;
+        if lookup_address == 0 {
+            return Err(super::BootSelectError::Failed);
+        }
+        // SAFETY: The ROM halfword contains the documented RISC-V lookup entry.
+        let lookup: RomTableLookup = unsafe { core::mem::transmute(lookup_address) };
+        // SAFETY: The lookup entry is called with the RP2350 function-table
+        // selector and RISC-V function flag documented by the boot ROM.
+        let reboot_address = unsafe { lookup(ROM_FUNC_REBOOT, ROM_FUNC_RISCV) };
+        if reboot_address.is_null() {
+            return Err(super::BootSelectError::Failed);
+        }
+        // SAFETY: The 'RB' ROM function has the documented four-u32 reboot ABI.
+        let reboot: RomReboot = unsafe { core::mem::transmute(reboot_address) };
+        // SAFETY: M-mode calls the ROM reboot service with BOOTSEL and
+        // NO_RETURN_ON_SUCCESS; zero params select the standard USB interfaces.
+        let result = unsafe { reboot(REBOOT_BOOTSEL_NO_RETURN, 10, 0, 0) };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(super::BootSelectError::Failed)
+        }
     }
 
     fn shutdown_ok() -> ! {

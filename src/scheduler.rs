@@ -390,11 +390,17 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
+fn valid_output_destination(start: usize, end: usize, address: usize, size: usize) -> bool {
+    address >= start && address.checked_add(size).is_some_and(|last| last <= end)
+}
+
 fn valid_snapshot_destination(start: usize, end: usize, address: usize) -> bool {
-    address >= start
-        && address
-            .checked_add(core::mem::size_of::<crate::task::TaskSnapshot>())
-            .is_some_and(|last| last <= end)
+    valid_output_destination(
+        start,
+        end,
+        address,
+        core::mem::size_of::<crate::task::TaskSnapshot>(),
+    )
 }
 
 #[cfg(not(kani))]
@@ -439,6 +445,157 @@ pub fn task_info(frame: &mut TrapFrame) -> bool {
         frame.registers[10] = crate::ipc::OK;
         true
     })
+}
+
+#[cfg(not(kani))]
+pub fn sysinfo(frame: &mut TrapFrame) {
+    use crate::platform::{Platform, PlatformHal, SystemInfo};
+
+    if !active() {
+        frame.registers[10] = crate::ipc::UNAVAILABLE;
+        return;
+    }
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        let caller = state.tasks[current].as_ref().expect("missing running task");
+        if !caller.cspace.has_sysinfo() {
+            frame.registers[10] = crate::ipc::ERR_PERMISSION_DENIED;
+            return;
+        }
+        let address = frame.registers[10];
+        if !valid_output_destination(
+            caller.memory_start,
+            caller.memory_end,
+            address,
+            core::mem::size_of::<SystemInfo>(),
+        ) {
+            frame.registers[10] = crate::ipc::INVALID;
+            return;
+        }
+        let info = SystemInfo {
+            architecture: u64::from(usize::BITS),
+            platform: Platform::PLATFORM_ID,
+            pmp_mode: Platform::PMP_MODE,
+            timer_frequency_hz: Platform::timer_freq_hz(),
+            max_tasks: MAX_TASKS as u64,
+            syscall_abi_version: 1,
+            shell_protocol_version: 1,
+        };
+        // SAFETY: The entire unaligned destination is inside the current
+        // task's private writable RAM; the fixed snapshot contains no pointers.
+        unsafe { (address as *mut SystemInfo).write_unaligned(info) };
+        frame.registers[10] = crate::ipc::OK;
+    });
+}
+
+#[cfg(not(kani))]
+pub fn cap_info(frame: &mut TrapFrame) {
+    if !active() {
+        frame.registers[10] = crate::ipc::UNAVAILABLE;
+        return;
+    }
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        let caller = state.tasks[current].as_ref().expect("missing running task");
+        if !caller.cspace.has_sysinfo() {
+            frame.registers[10] = crate::ipc::ERR_PERMISSION_DENIED;
+            return;
+        }
+        let slot = frame.registers[10];
+        if slot >= crate::cap::MAX_CAPS_PER_TASK {
+            frame.registers[10] = crate::ipc::INVALID;
+            return;
+        }
+        let snapshot = match caller.cspace.snapshot(slot) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                frame.registers[10] = crate::ipc::capability_error(error);
+                return;
+            }
+        };
+        let address = frame.registers[11];
+        if !valid_output_destination(
+            caller.memory_start,
+            caller.memory_end,
+            address,
+            core::mem::size_of::<crate::cap::CapSnapshot>(),
+        ) {
+            frame.registers[10] = crate::ipc::INVALID;
+            return;
+        }
+        // SAFETY: The full unaligned snapshot destination is within the
+        // current task's private writable RAM and the snapshot has no pointers.
+        unsafe { (address as *mut crate::cap::CapSnapshot).write_unaligned(snapshot) };
+        frame.registers[10] = crate::ipc::OK;
+    });
+}
+
+#[cfg(not(kani))]
+pub fn pmp_info(frame: &mut TrapFrame) {
+    if !active() {
+        frame.registers[10] = crate::ipc::UNAVAILABLE;
+        return;
+    }
+    with_state(|state| {
+        let current = state.current.expect("no running task");
+        let caller = state.tasks[current].as_ref().expect("missing running task");
+        if !caller.cspace.has_sysinfo() {
+            frame.registers[10] = crate::ipc::ERR_PERMISSION_DENIED;
+            return;
+        }
+        let index = frame.registers[10];
+        if index >= crate::pmp::MAX_PMP_REGIONS {
+            frame.registers[10] = crate::ipc::INVALID;
+            return;
+        }
+        let Some(snapshot) = crate::pmp::region_snapshot(caller.id, caller.mmio, index) else {
+            frame.registers[10] = crate::ipc::NOT_FOUND;
+            return;
+        };
+        let address = frame.registers[11];
+        if !valid_output_destination(
+            caller.memory_start,
+            caller.memory_end,
+            address,
+            core::mem::size_of::<crate::pmp::PmpRegionSnapshot>(),
+        ) {
+            frame.registers[10] = crate::ipc::INVALID;
+            return;
+        }
+        // SAFETY: The full unaligned snapshot destination is within the
+        // current task's private writable RAM and the snapshot has no pointers.
+        unsafe { (address as *mut crate::pmp::PmpRegionSnapshot).write_unaligned(snapshot) };
+        frame.registers[10] = crate::ipc::OK;
+    });
+}
+
+#[cfg(not(kani))]
+pub fn bootsel(frame: &mut TrapFrame) {
+    use crate::platform::{BootSelectError, Platform, PlatformHal};
+
+    if !active() {
+        frame.registers[10] = crate::ipc::UNAVAILABLE;
+        return;
+    }
+    let authorized = with_state(|state| {
+        let current = state.current.expect("no running task");
+        state.tasks[current]
+            .as_ref()
+            .expect("missing running task")
+            .cspace
+            .has_any_right(crate::cap::CapRights::REBOOT.union(crate::cap::CapRights::SYSINFO))
+    });
+    if !authorized {
+        frame.registers[10] = crate::ipc::ERR_PERMISSION_DENIED;
+        return;
+    }
+    frame.registers[10] = match Platform::boot_select() {
+        Ok(()) => crate::ipc::OK,
+        #[cfg(feature = "platform-qemu")]
+        Err(BootSelectError::Unsupported) => crate::ipc::ERR_UNSUPPORTED,
+        #[cfg(feature = "platform-rp2350")]
+        Err(BootSelectError::Failed) => crate::ipc::INVALID,
+    };
 }
 
 pub fn sleep_ms(frame: &mut TrapFrame, mepc: usize) {

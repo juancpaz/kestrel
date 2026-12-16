@@ -113,6 +113,22 @@ shell_task:
     jal ra, .Lsh_equal
     bnez a0, .Lsh_led_status
     mv a0, s0
+    la a1, .Lsh_sysinfo_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_sysinfo
+    mv a0, s0
+    la a1, .Lsh_caps_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_caps
+    mv a0, s0
+    la a1, .Lsh_pmp_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_pmp
+    mv a0, s0
+    la a1, .Lsh_bootsel_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_bootsel
+    mv a0, s0
     la a1, .Lsh_sleep_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_bad_sleep
@@ -144,6 +160,190 @@ shell_task:
     jal ra, .Lsh_get_ticks
     jal ra, .Lsh_hex64
     la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_sysinfo:
+    mv a0, s2
+    li a7, {sysinfo}
+    ecall
+    bnez a0, .Lsh_fail
+    la a0, .Lsh_sysinfo_header
+    jal ra, .Lsh_puts
+    la a0, .Lsh_arch_label
+    jal ra, .Lsh_puts
+    lw t0, 0(s2)
+    li t1, 32
+    beq t0, t1, .Lsh_arch_rv32
+    la a0, .Lsh_rv64_text
+    j .Lsh_sysinfo_arch
+.Lsh_arch_rv32:
+    la a0, .Lsh_rv32_text
+.Lsh_sysinfo_arch:
+    jal ra, .Lsh_puts
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    la a0, .Lsh_platform_label
+    jal ra, .Lsh_puts
+    lw t0, 8(s2)
+    li t1, 1
+    beq t0, t1, .Lsh_platform_qemu
+    la a0, .Lsh_rp2350_text
+    j .Lsh_sysinfo_platform
+.Lsh_platform_qemu:
+    la a0, .Lsh_qemu_text
+.Lsh_sysinfo_platform:
+    jal ra, .Lsh_puts
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    la a0, .Lsh_pmp_mode_label
+    jal ra, .Lsh_puts
+    lw t0, 16(s2)
+    li t1, 1
+    beq t0, t1, .Lsh_mode_tor
+    la a0, .Lsh_napot32_text
+    j .Lsh_sysinfo_mode
+.Lsh_mode_tor:
+    la a0, .Lsh_tor_text
+.Lsh_sysinfo_mode:
+    jal ra, .Lsh_puts
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    la a0, .Lsh_timer_label
+    li a1, 24
+    jal ra, .Lsh_print_field
+    la a0, .Lsh_max_tasks_label
+    li a1, 32
+    jal ra, .Lsh_print_field
+    la a0, .Lsh_abi_version_label
+    li a1, 40
+    jal ra, .Lsh_print_field
+    la a0, .Lsh_shell_version_label
+    li a1, 48
+    jal ra, .Lsh_print_field
+    j .Lsh_done
+.Lsh_caps:
+    la a0, .Lsh_caps_header
+    jal ra, .Lsh_puts
+    li s4, 0
+.Lsh_caps_next:
+    li t0, {max_caps}
+    bgeu s4, t0, .Lsh_done
+    mv a0, s4
+    mv a1, s2
+    li a7, {cap_info}
+    ecall
+    li t0, -7
+    beq a0, t0, .Lsh_caps_skip
+    bnez a0, .Lsh_fail
+    addi a0, s4, 48
+    jal ra, .Lsh_putc
+    la a0, .Lsh_column_space
+    jal ra, .Lsh_puts
+    lw t0, 8(s2)
+    li t1, 1
+    beq t0, t1, .Lsh_cap_endpoint
+    li t1, 2
+    beq t0, t1, .Lsh_cap_irq
+    li t1, 3
+    beq t0, t1, .Lsh_cap_sysinfo
+    li t1, 4
+    beq t0, t1, .Lsh_cap_fault
+    j .Lsh_fail
+.Lsh_cap_endpoint:
+    la a0, .Lsh_cap_endpoint_text
+    j .Lsh_cap_type
+.Lsh_cap_irq:
+    la a0, .Lsh_cap_irq_text
+    j .Lsh_cap_type
+.Lsh_cap_sysinfo:
+    la a0, .Lsh_cap_sysinfo_text
+    j .Lsh_cap_type
+.Lsh_cap_fault:
+    la a0, .Lsh_cap_fault_text
+.Lsh_cap_type:
+    jal ra, .Lsh_puts
+    mv a0, s2
+    addi a0, a0, 16
+    jal ra, .Lsh_print_u64
+    la a0, .Lsh_column_space
+    jal ra, .Lsh_puts
+    lw a0, 24(s2)
+    jal ra, .Lsh_print_rights
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+.Lsh_caps_skip:
+    addi s4, s4, 1
+    j .Lsh_caps_next
+.Lsh_pmp:
+    la a0, .Lsh_pmp_header
+    jal ra, .Lsh_puts
+    li s4, 0
+.Lsh_pmp_next:
+    li t0, {max_pmp}
+    bgeu s4, t0, .Lsh_done
+    mv a0, s4
+    mv a1, s2
+    li a7, {pmp_info}
+    ecall
+    li t0, -5
+    beq a0, t0, .Lsh_pmp_skip
+    bnez a0, .Lsh_fail
+    addi a0, s4, 48
+    jal ra, .Lsh_putc
+    la a0, .Lsh_column_space
+    jal ra, .Lsh_puts
+    mv a0, s2
+    addi a0, a0, 8
+    jal ra, .Lsh_print_u64
+    la a0, .Lsh_column_space
+    jal ra, .Lsh_puts
+    mv a0, s2
+    addi a0, a0, 16
+    jal ra, .Lsh_print_u64
+    la a0, .Lsh_column_space
+    jal ra, .Lsh_puts
+    lw t0, 24(s2)
+    li t1, 1
+    beq t0, t1, .Lsh_mode_print_tor
+    la a0, .Lsh_napot_text
+    j .Lsh_mode_print
+.Lsh_mode_print_tor:
+    la a0, .Lsh_tor_text
+.Lsh_mode_print:
+    jal ra, .Lsh_puts
+    la a0, .Lsh_column_space
+    jal ra, .Lsh_puts
+    lw t0, 32(s2)
+    li t1, 5
+    beq t0, t1, .Lsh_perm_rx
+    li t1, 3
+    beq t0, t1, .Lsh_perm_rw
+    beqz t0, .Lsh_perm_none
+    j .Lsh_fail
+.Lsh_perm_rx:
+    la a0, .Lsh_perm_rx_text
+    j .Lsh_perm_print
+.Lsh_perm_rw:
+    la a0, .Lsh_perm_rw_text
+    j .Lsh_perm_print
+.Lsh_perm_none:
+    la a0, .Lsh_perm_none_text
+.Lsh_perm_print:
+    jal ra, .Lsh_puts
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+.Lsh_pmp_skip:
+    addi s4, s4, 1
+    j .Lsh_pmp_next
+.Lsh_bootsel:
+    li a7, {bootsel}
+    ecall
+    li t0, -8
+    beq a0, t0, .Lsh_bootsel_unsupported
+    bnez a0, .Lsh_fail
+    j .Lsh_done
+.Lsh_bootsel_unsupported:
+    la a0, .Lsh_bootsel_unsupported_text
     jal ra, .Lsh_puts
     j .Lsh_done
 .Lsh_sleep_parse:
@@ -306,6 +506,94 @@ shell_task:
     ecall
     unimp
 
+.Lsh_print_field:
+    addi sp, sp, -16
+    REG_STORE ra, 0, sp
+    REG_STORE s5, 1, sp
+    mv s5, a1
+    jal ra, .Lsh_puts
+    mv a0, s2
+    add a0, a0, s5
+    jal ra, .Lsh_print_u64
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    REG_LOAD s5, 1, sp
+    REG_LOAD ra, 0, sp
+    addi sp, sp, 16
+    ret
+.Lsh_print_u64:
+    mv t0, a0
+    .if {word_bytes} == 8
+    ld a0, 0(t0)
+    srli a1, a0, 32
+    .else
+    lw a0, 0(t0)
+    lw a1, 4(t0)
+    .endif
+    j .Lsh_hex64
+.Lsh_print_rights:
+    addi sp, sp, -32
+    REG_STORE ra, 0, sp
+    REG_STORE s5, 1, sp
+    REG_STORE s6, 2, sp
+    mv s5, a0
+    li s6, 0
+    andi t0, s5, 1
+    beqz t0, .Lsh_rights_recv
+    la a0, .Lsh_right_send
+    jal ra, .Lsh_rights_item
+.Lsh_rights_recv:
+    andi t0, s5, 2
+    beqz t0, .Lsh_rights_irq
+    la a0, .Lsh_right_recv
+    jal ra, .Lsh_rights_item
+.Lsh_rights_irq:
+    andi t0, s5, 4
+    beqz t0, .Lsh_rights_sysinfo
+    la a0, .Lsh_right_irq
+    jal ra, .Lsh_rights_item
+.Lsh_rights_sysinfo:
+    andi t0, s5, 8
+    beqz t0, .Lsh_rights_grant
+    la a0, .Lsh_right_sysinfo
+    jal ra, .Lsh_rights_item
+.Lsh_rights_grant:
+    andi t0, s5, 16
+    beqz t0, .Lsh_rights_reboot
+    la a0, .Lsh_right_grant
+    jal ra, .Lsh_rights_item
+.Lsh_rights_reboot:
+    andi t0, s5, 32
+    beqz t0, .Lsh_rights_done
+    la a0, .Lsh_right_reboot
+    jal ra, .Lsh_rights_item
+.Lsh_rights_done:
+    bnez s6, .Lsh_rights_restore
+    li a0, 45
+    jal ra, .Lsh_putc
+.Lsh_rights_restore:
+    REG_LOAD s6, 2, sp
+    REG_LOAD s5, 1, sp
+    REG_LOAD ra, 0, sp
+    addi sp, sp, 32
+    ret
+.Lsh_rights_item:
+    addi sp, sp, -16
+    REG_STORE ra, 0, sp
+    REG_STORE s7, 1, sp
+    mv s7, a0
+    beqz s6, .Lsh_rights_item_first
+    li a0, 124
+    jal ra, .Lsh_putc
+.Lsh_rights_item_first:
+    li s6, 1
+    mv a0, s7
+    jal ra, .Lsh_puts
+    REG_LOAD s7, 1, sp
+    REG_LOAD ra, 0, sp
+    addi sp, sp, 16
+    ret
+
 .Lsh_equal:
     lbu t0, 0(a0)
     lbu t1, 0(a1)
@@ -364,20 +652,48 @@ shell_task:
     addi sp, sp, 32
     ret
 .Lsh_puts:
-    addi sp, sp, -32
+    addi sp, sp, -48
     REG_STORE ra, 0, sp
-    REG_STORE s11, 1, sp
+    REG_STORE s5, 1, sp
+    REG_STORE s6, 2, sp
+    REG_STORE s11, 3, sp
     mv s11, a0
+.Lsh_puts_block:
+    li s5, 0
+    li s6, 0
 .Lsh_puts_next:
-    lbu a0, 0(s11)
-    beqz a0, .Lsh_puts_done
-    jal ra, .Lsh_putc
+    lbu t0, 0(s11)
+    beqz t0, .Lsh_puts_send
+    slli t1, s6, 3
+    sll t0, t0, t1
+    or s5, s5, t0
     addi s11, s11, 1
-    j .Lsh_puts_next
+    addi s6, s6, 1
+    li t1, {word_bytes}
+    bltu s6, t1, .Lsh_puts_next
+.Lsh_puts_send:
+    beqz s6, .Lsh_puts_done
+    li a0, 0
+    li a1, {write}
+    mv a2, s5
+    mv a3, s6
+    li a4, 0
+    li a7, {send}
+    ecall
+    bnez a0, .Lsh_fail
+    li a0, 0
+    li a7, {recv}
+    ecall
+    bnez a0, .Lsh_fail
+    bnez a1, .Lsh_fail
+    bne a2, s6, .Lsh_fail
+    j .Lsh_puts_block
 .Lsh_puts_done:
-    REG_LOAD s11, 1, sp
+    REG_LOAD s11, 3, sp
+    REG_LOAD s6, 2, sp
+    REG_LOAD s5, 1, sp
     REG_LOAD ra, 0, sp
-    addi sp, sp, 32
+    addi sp, sp, 48
     ret
 .Lsh_putc:
     mv a2, a0
@@ -420,9 +736,13 @@ fault_task:
 .Lsh_led_off_cmd: .asciz "led off"
 .Lsh_led_toggle_cmd: .asciz "led toggle"
 .Lsh_led_status_cmd: .asciz "led status"
+.Lsh_sysinfo_cmd: .asciz "sysinfo"
+.Lsh_caps_cmd: .asciz "caps"
+.Lsh_pmp_cmd: .asciz "pmp"
+.Lsh_bootsel_cmd: .asciz "bootsel"
 .Lsh_sleep_cmd: .asciz "sleep"
 .Lsh_sleep_prefix: .asciz "sleep "
-.Lsh_help_text: .asciz "help ps ticks sleep <ms> fault led on|off|toggle|status\r\n"
+.Lsh_help_text: .asciz "help ps ticks sleep <ms> fault sysinfo caps pmp bootsel led on|off|toggle|status\r\n"
 .Lsh_led_on_text: .asciz "LED on\r\n"
 .Lsh_led_off_text: .asciz "LED off\r\n"
 .Lsh_long_text: .asciz "line too long\r\n"
@@ -438,6 +758,38 @@ fault_task:
 .Lsh_blocked: .asciz "Blocked"
 .Lsh_terminated: .asciz "Terminated"
 .Lsh_fault_text: .asciz "fault task Terminated\r\n"
+.Lsh_sysinfo_header: .asciz "FIELD       VALUE\r\n"
+.Lsh_arch_label: .asciz "ARCH        "
+.Lsh_platform_label: .asciz "PLATFORM    "
+.Lsh_pmp_mode_label: .asciz "PMP         "
+.Lsh_timer_label: .asciz "TIMER_HZ    "
+.Lsh_max_tasks_label: .asciz "MAX_TASKS   "
+.Lsh_abi_version_label: .asciz "ABI_VERSION "
+.Lsh_shell_version_label: .asciz "SHELL_VER   "
+.Lsh_rv32_text: .asciz "RV32"
+.Lsh_rv64_text: .asciz "RV64"
+.Lsh_qemu_text: .asciz "QEMU"
+.Lsh_rp2350_text: .asciz "RP2350"
+.Lsh_tor_text: .asciz "TOR"
+.Lsh_napot_text: .asciz "NAPOT"
+.Lsh_napot32_text: .asciz "NAPOT-32B"
+.Lsh_caps_header: .asciz "SLOT OBJECT      TARGET           RIGHTS\r\n"
+.Lsh_column_space: .asciz " "
+.Lsh_cap_endpoint_text: .asciz "Endpoint    "
+.Lsh_cap_irq_text: .asciz "IRQ         "
+.Lsh_cap_sysinfo_text: .asciz "SysInfo     "
+.Lsh_cap_fault_text: .asciz "Fault       "
+.Lsh_right_send: .asciz "SEND"
+.Lsh_right_recv: .asciz "RECV"
+.Lsh_right_irq: .asciz "IRQ_CLAIM"
+.Lsh_right_sysinfo: .asciz "SYSINFO"
+.Lsh_right_grant: .asciz "GRANT"
+.Lsh_right_reboot: .asciz "REBOOT"
+.Lsh_pmp_header: .asciz "IDX BASE             SIZE             MODE       PERMS\r\n"
+.Lsh_perm_rx_text: .asciz "R-X"
+.Lsh_perm_rw_text: .asciz "RW-"
+.Lsh_perm_none_text: .asciz "---"
+.Lsh_bootsel_unsupported_text: .asciz "BOOTSEL unsupported on this platform\r\n"
     .option pop
 "#,
     send = const crate::user::SYS_SEND,
@@ -446,9 +798,15 @@ fault_task:
     sleep = const crate::user::SYS_SLEEP_MS,
     get_ticks = const crate::user::SYS_GET_TICKS,
     task_info = const crate::user::SYS_TASK_INFO,
+    sysinfo = const crate::user::SYS_SYSINFO,
+    cap_info = const crate::user::SYS_CAP_INFO,
+    pmp_info = const crate::user::SYS_PMP_INFO,
+    bootsel = const crate::user::SYS_BOOTSEL,
     read = const crate::user_uart::CMD_UART_READ,
     write = const crate::user_uart::CMD_UART_WRITE,
     max_tasks = const crate::task::MAX_TASKS,
+    max_caps = const crate::cap::MAX_CAPS_PER_TASK,
+    max_pmp = const crate::pmp::MAX_PMP_REGIONS,
     word_bytes = const core::mem::size_of::<usize>(),
     gpio_set_high = const crate::user_gpio::CMD_GPIO_SET_HIGH,
     gpio_set_low = const crate::user_gpio::CMD_GPIO_SET_LOW,

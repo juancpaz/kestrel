@@ -6,6 +6,22 @@ use core::ptr::addr_of;
 use crate::task::{MmioRegion, MAX_TASKS};
 
 pub const TASK_MEMORY_SIZE: usize = 16 * 1024;
+pub const MAX_PMP_REGIONS: usize = 4;
+
+const SNAPSHOT_NAPOT: u64 = 2;
+const SNAPSHOT_READ: u64 = 1;
+const SNAPSHOT_WRITE: u64 = 2;
+const SNAPSHOT_EXECUTE: u64 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct PmpRegionSnapshot {
+    pub index: u64,
+    pub base_addr: u64,
+    pub size_bytes: u64,
+    pub mode: u64,
+    pub permissions: u64,
+}
 const RX: usize = 0x1d;
 const RW: usize = 0x1b;
 const DENY: usize = 0x18;
@@ -32,6 +48,47 @@ pub fn task_range(slot: usize) -> (usize, usize) {
     assert!(end <= addr_of!(_user_tasks_end) as usize);
     assert_eq!(start % TASK_MEMORY_SIZE, 0);
     (start, end)
+}
+
+pub fn region_snapshot(
+    slot: usize,
+    mmio: Option<MmioRegion>,
+    index: usize,
+) -> Option<PmpRegionSnapshot> {
+    let code_start = addr_of!(_user_start) as usize;
+    let code_end = addr_of!(_user_code_end) as usize;
+    let (base_addr, size_bytes, permissions) = match index {
+        0 => (
+            code_start as u64,
+            code_end.checked_sub(code_start)? as u64,
+            SNAPSHOT_READ | SNAPSHOT_EXECUTE,
+        ),
+        1 => {
+            let (start, end) = task_range(slot);
+            (
+                start as u64,
+                end.checked_sub(start)? as u64,
+                SNAPSHOT_READ | SNAPSHOT_WRITE,
+            )
+        }
+        2 => {
+            let region = mmio?;
+            (
+                region.start as u64,
+                region.size as u64,
+                SNAPSHOT_READ | SNAPSHOT_WRITE,
+            )
+        }
+        3 => (0, 1u64 << 32, 0),
+        _ => return None,
+    };
+    Some(PmpRegionSnapshot {
+        index: index as u64,
+        base_addr,
+        size_bytes,
+        mode: SNAPSHOT_NAPOT,
+        permissions,
+    })
 }
 
 pub fn validate_mmio(region: MmioRegion) {

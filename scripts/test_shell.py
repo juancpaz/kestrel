@@ -52,8 +52,30 @@ def main():
     try:
         wait_prompt()
         output = command_output(b"help\n")
-        if b"help ps ticks sleep <ms> fault led on|off|toggle|status" not in output:
+        help_text = (
+            b"help ps ticks sleep <ms> fault sysinfo caps pmp bootsel "
+            b"led on|off|toggle|status"
+        )
+        if help_text not in output:
             raise RuntimeError("help output is incomplete")
+        output = command_output(b"sysinfo\n")
+        if (b"ARCH        RV64" not in output
+                or b"PLATFORM    QEMU" not in output
+                or b"PMP         TOR" not in output
+                or not re.search(rb"TIMER_HZ    0000000000989680", output)):
+            raise RuntimeError("sysinfo did not report the QEMU system configuration")
+        output = command_output(b"caps\n")
+        if (b"Endpoint" not in output or b"Fault" not in output
+                or b"SYSINFO|REBOOT" not in output or b"SEND|RECV" not in output):
+            raise RuntimeError("caps did not list the shell's occupied capabilities and rights")
+        output = command_output(b"pmp\n")
+        if (not re.search(rb"1 .* TOR R-X", output)
+                or not re.search(rb"3 .* TOR RW-", output)
+                or not re.search(rb"5 .* NAPOT ---", output)):
+            raise RuntimeError("pmp did not list the shell's active protection regions")
+        output = command_output(b"bootsel\n")
+        if b"BOOTSEL unsupported on this platform" not in output:
+            raise RuntimeError("bootsel did not report the controlled QEMU response")
         output = command_output(b"led status\n")
         if b"LED off" not in output:
             raise RuntimeError("LED status did not report the initial off state")
@@ -96,8 +118,7 @@ def main():
         if b"invalid sleep duration" not in output:
             raise RuntimeError("missing sleep argument was not rejected")
         output = command_output(b"helx\x7fp\r\n")
-        if (b"help ps ticks sleep <ms> fault led on|off|toggle|status" not in output
-                or b"\b \b" not in output):
+        if help_text not in output or b"\b \b" not in output:
             raise RuntimeError("line editing or CRLF handling failed")
         output = command_output(b"fault\n")
         if b"fault task Terminated" not in output:

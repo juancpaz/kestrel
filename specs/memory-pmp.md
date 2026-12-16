@@ -78,3 +78,18 @@ and schedules another task where applicable. These are access-fault outcomes,
 not a promise that every invalid instruction or alignment fault has one of
 these three codes. Other U-mode exceptions use the generic exception result
 described in [syscalls.md](syscalls.md).
+
+## PMP introspection
+
+**REQ-PMP-005.** `SYS_PMP_INFO` reports the platform-configured entry layout
+for the caller without exposing PMP CSRs or kernel pointers. The QEMU layout
+has six entries (indices 0–5): entries 1 and 3 are active TOR code and private
+RAM, entry 4 is active NAPOT MMIO only when a grant exists, and entry 5 is the
+active NAPOT deny region; entries 0 and 2 are inactive lower-bound entries.
+The RP2350 layout has four entries (indices 0–3): entry 0 is active NAPOT
+shared code, entry 1 active NAPOT private RAM, entry 2 active NAPOT MMIO only
+when granted, and entry 3 active NAPOT deny. `MAX_PMP_REGIONS` is therefore
+6 on QEMU and 4 on RP2350. Reported permissions are the effective user
+permissions: code is RX, private RAM and granted MMIO are RW, and catch-all
+deny is none. QEMU TOR ranges reflect the configured boundary pairs; the
+deny entry covers the platform's encoded physical address range.

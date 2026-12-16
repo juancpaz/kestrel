@@ -50,6 +50,8 @@ impl PlatformHal for QemuVirt {
     const UART_BASE: usize = UART_BASE;
     const UART_IRQ: u32 = 10;
     const UART_SIZE: usize = 8;
+    const PLATFORM_ID: u64 = 1;
+    const PMP_MODE: u64 = 1;
 
     fn early_init() {
         // SAFETY: QEMU virt exposes these byte-wide NS16550A registers in M-mode.
@@ -134,6 +136,10 @@ impl PlatformHal for QemuVirt {
         // SAFETY: CLAIM is the aligned PLIC completion register for hart 0 M-mode;
         // scheduler ownership checks pair completion with an in-flight claim.
         unsafe { write_volatile(CLAIM as *mut u32, irq) };
+    }
+
+    fn boot_select() -> Result<(), super::BootSelectError> {
+        Err(super::BootSelectError::Unsupported)
     }
 
     fn shutdown_ok() -> ! {

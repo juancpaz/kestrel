@@ -12,6 +12,10 @@ pub const SYS_GET_TICKS: usize = 9;
 pub const SYS_SLEEP_MS: usize = 10;
 pub const SYS_TASK_INFO: usize = 11;
 pub const SYS_CAP_GRANT: usize = 12;
+pub const SYS_SYSINFO: usize = 13;
+pub const SYS_CAP_INFO: usize = 14;
+pub const SYS_PMP_INFO: usize = 15;
+pub const SYS_BOOTSEL: usize = 16;
 
 xlen_global_asm!(
     r#"
@@ -456,6 +460,61 @@ user_task_info_crossing_boundary:
     li a7, {sys_task_info}
     ecall
     j .Linfo_failure
+
+    .global user_diagnostics_sysinfo_bad_pointer
+user_diagnostics_sysinfo_bad_pointer:
+    li a0, -1
+    li a7, {sys_sysinfo}
+    ecall
+    li t0, -1
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    j .Linfo_exit
+
+    .global user_diagnostics_cap_info_bad_pointer
+user_diagnostics_cap_info_bad_pointer:
+    li a0, 0
+    li a1, -1
+    li a7, {sys_cap_info}
+    ecall
+    li t0, -1
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    j .Linfo_exit
+
+    .global user_diagnostics_pmp_info_bad_pointer
+user_diagnostics_pmp_info_bad_pointer:
+    li a0, 1
+    li a1, -1
+    li a7, {sys_pmp_info}
+    ecall
+    li t0, -1
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    j .Linfo_exit
+
+    .global user_diagnostics_unauthorized
+user_diagnostics_unauthorized:
+    li t0, -6
+    li a0, -1
+    li a7, {sys_sysinfo}
+    ecall
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    li a1, -1
+    li a7, {sys_cap_info}
+    ecall
+    bne a0, t0, .Linfo_failure
+    li a0, 1
+    li a1, -1
+    li a7, {sys_pmp_info}
+    ecall
+    bne a0, t0, .Linfo_failure
+    li a7, {sys_bootsel}
+    ecall
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    j .Linfo_exit
 .Linfo_failure:
     li a0, 1
 .Linfo_exit:
@@ -469,6 +528,10 @@ user_task_info_crossing_boundary:
     sys_get_ticks = const SYS_GET_TICKS,
     sys_sleep_ms = const SYS_SLEEP_MS,
     sys_task_info = const SYS_TASK_INFO,
+    sys_sysinfo = const SYS_SYSINFO,
+    sys_cap_info = const SYS_CAP_INFO,
+    sys_pmp_info = const SYS_PMP_INFO,
+    sys_bootsel = const SYS_BOOTSEL,
     uart_base = const crate::task::MmioRegion::UART.start,
     task_stack_offset = const crate::pmp::TASK_MEMORY_SIZE - 16,
 );
@@ -536,6 +599,14 @@ extern "C" {
     pub fn user_task_info_kernel_address();
     #[cfg(test)]
     pub fn user_task_info_crossing_boundary();
+    #[cfg(test)]
+    pub fn user_diagnostics_sysinfo_bad_pointer();
+    #[cfg(test)]
+    pub fn user_diagnostics_cap_info_bad_pointer();
+    #[cfg(test)]
+    pub fn user_diagnostics_pmp_info_bad_pointer();
+    #[cfg(test)]
+    pub fn user_diagnostics_unauthorized();
 }
 
 pub fn run(entry: usize) -> UserResult {
