@@ -101,8 +101,8 @@ pub fn validate_mmio(region: MmioRegion) {
 
 pub fn init() {
     let code = addr_of!(_user_start) as usize;
-    assert_eq!(addr_of!(_user_code_end) as usize - code, 4096);
-    let code_address = encode(code, 4096);
+    assert_eq!(addr_of!(_user_code_end) as usize - code, 8192);
+    let code_address = encode(code, 8192);
     // SAFETY: Hart 0 is in M-mode, U-mode is stopped, and the linker and
     // checked NAPOT encoding establish the shared code and catch-all bounds.
     unsafe {
@@ -149,7 +149,7 @@ pub fn assert_configured(slot: usize, region: Option<MmioRegion>) {
         asm!("csrr {}, pmpaddr3", out(reg) deny);
     }
     assert_eq!(config, expected);
-    assert_eq!(code, encode(addr_of!(_user_start) as usize, 4096));
+    assert_eq!(code, encode(addr_of!(_user_start) as usize, 8192));
     assert_eq!(task, encode(start, TASK_MEMORY_SIZE));
     assert_eq!(deny, ALL);
     if let Some(region) = region {

@@ -57,10 +57,11 @@ def main():
             raise RuntimeError("both harts did not start scheduling user tasks")
         output = command_output(b"help\n")
         help_text = (
-            b"help ps ticks sleep <ms> fault sysinfo caps pmp bootsel "
-            b"led on|off|toggle|status"
+            b"help ps ticks sleep <ms> fault [mem|cap|spin]"
         )
-        if help_text not in output:
+        if (help_text not in output
+                or b"grant <slot> <target_task_id> <rights>" not in output
+                or b"led on|off|toggle|status|blink <ms>|blink off" not in output):
             raise RuntimeError("help output is incomplete")
         output = command_output(b"sysinfo\n")
         if (b"ARCH        RV64" not in output
@@ -73,6 +74,8 @@ def main():
         if (b"Endpoint" not in output or b"Fault" not in output
                 or b"SYSINFO|REBOOT" not in output or b"SEND|RECV" not in output):
             raise RuntimeError("caps did not list the shell's occupied capabilities and rights")
+        if b"SEND|RECV|GRANT" not in output:
+            raise RuntimeError("caps did not show the delegable GPIO capability")
         output = command_output(b"pmp\n")
         if (not re.search(rb"1 .* TOR R-X", output)
                 or not re.search(rb"3 .* TOR RW-", output)
@@ -84,6 +87,22 @@ def main():
         output = command_output(b"led status\n")
         if b"LED off" not in output:
             raise RuntimeError("LED status did not report the initial off state")
+        blink_started = time.monotonic()
+        output = command_output(b"led blink 100\n")
+        if b"LED blink started" not in output:
+            raise RuntimeError("led blink did not acknowledge the periodic worker")
+        output = command_output(b"led status\n")
+        if b"LED on" not in output and b"LED off" not in output:
+            raise RuntimeError("led status did not respond while blinking")
+        output = command_output(b"led off\n")
+        if b"LED off" not in output or time.monotonic() - blink_started > 1.0:
+            raise RuntimeError("led off did not stop blinking and return promptly")
+        output = command_output(b"led blink off\n")
+        if b"LED off" not in output:
+            raise RuntimeError("led blink off did not stop the worker and turn off the LED")
+        output = command_output(b"led blink 10\n")
+        if b"invalid blink interval" not in output:
+            raise RuntimeError("out-of-range blink interval was not rejected")
         output = command_output(b"led on\n")
         if b"LED on" not in output:
             raise RuntimeError("LED on command did not update the simulated state")
@@ -108,7 +127,23 @@ def main():
         output = command_output(b"ticks\n")
         if not re.search(rb"ticks 0x[0-9a-f]{16}", output):
             raise RuntimeError("ticks did not report a 64-bit counter")
-        output = command_output(b"fault\n")
+        output = command_output(b"fault cap\n")
+        if b"fault cap: ERR_PERMISSION_DENIED" not in output:
+            raise RuntimeError("fault cap did not report the kernel's missing-SEND denial")
+        spin_started = time.monotonic()
+        output = command_output(b"fault spin\n")
+        if b"fault spin started" not in output:
+            raise RuntimeError("fault spin worker did not acknowledge the compute loop")
+        output = command_output(b"help\n")
+        if help_text not in output or time.monotonic() - spin_started > 1.0:
+            raise RuntimeError("shell did not remain responsive during the bounded spin")
+        output = command_output(b"grant 6 2 SEND\n")
+        if not re.search(rb"capability delegated, handle [0-7]", output):
+            raise RuntimeError("grant did not delegate an attenuated SEND capability")
+        output = command_output(b"grant 5 2 SEND\n")
+        if b"grant denied: ERR_PERMISSION_DENIED" not in output:
+            raise RuntimeError("grant did not report a source capability without GRANT")
+        output = command_output(b"fault mem\n")
         if (not re.search(rb"Security violation: user access fault [57]", output)
                 or b"fault task Terminated" not in output):
             raise RuntimeError("fault did not produce and report an isolated PMP exception")

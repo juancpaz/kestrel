@@ -2,7 +2,7 @@ use crate::platform::{Platform, PlatformHal};
 #[cfg(not(kani))]
 use core::ptr::{addr_of, write_bytes};
 
-pub const MAX_TASKS: usize = 4;
+pub const MAX_TASKS: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
@@ -18,6 +18,7 @@ pub enum TaskState {
 pub enum Wait {
     Send { target: usize },
     Receive { sender: Option<usize> },
+    ReceiveTimeout { sender: Option<usize> },
     ReceiveOrNotify { sender: Option<usize> },
     Notify,
     Sleep,

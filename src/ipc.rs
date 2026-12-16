@@ -21,6 +21,7 @@ pub const ERR_PERMISSION_DENIED: usize = usize::MAX - 5;
 pub const ERR_INVALID_CAP: usize = usize::MAX - 6;
 #[cfg(feature = "platform-qemu")]
 pub const ERR_UNSUPPORTED: usize = usize::MAX - 7;
+pub const TIMED_OUT: usize = usize::MAX - 8;
 pub const OK: usize = 0;
 
 pub fn capability_error(error: crate::cap::CapError) -> usize {
@@ -91,7 +92,11 @@ pub fn send(
         receiver.state == TaskState::Blocked
             && matches!(
                 receiver.waiting,
-                Some(Wait::Receive { sender } | Wait::ReceiveOrNotify { sender })
+                Some(
+                    Wait::Receive { sender }
+                        | Wait::ReceiveTimeout { sender }
+                        | Wait::ReceiveOrNotify { sender }
+                )
                     if sender.is_none() || sender == Some(current)
             )
     });
@@ -233,7 +238,11 @@ pub fn match_after_grant(tasks: &mut [Option<Task>; MAX_TASKS], receiver: usize)
     if task.state != TaskState::Blocked
         || !matches!(
             task.waiting,
-            Some(Wait::Receive { sender: None } | Wait::ReceiveOrNotify { sender: None })
+            Some(
+                Wait::Receive { sender: None }
+                    | Wait::ReceiveTimeout { sender: None }
+                    | Wait::ReceiveOrNotify { sender: None }
+            )
         )
     {
         return None;
@@ -277,11 +286,28 @@ pub fn peer_terminated(tasks: &mut [Option<Task>; MAX_TASKS], exited: usize) {
                 Wait::Receive {
                     sender: Some(sender),
                 }
+                | Wait::ReceiveTimeout {
+                    sender: Some(sender),
+                }
                 | Wait::ReceiveOrNotify {
                     sender: Some(sender),
                 },
             ) => sender == exited,
             Some(Wait::Receive { sender: None }) => {
+                !tasks.iter().enumerate().any(|(other, task)| {
+                    other != id
+                        && tasks[id]
+                            .as_ref()
+                            .unwrap()
+                            .cspace
+                            .receiver_handle(other)
+                            .is_some()
+                        && task
+                            .as_ref()
+                            .is_some_and(|task| task.state != TaskState::Terminated)
+                })
+            }
+            Some(Wait::ReceiveTimeout { sender: None }) => {
                 !tasks.iter().enumerate().any(|(other, task)| {
                     other != id
                         && tasks[id]
@@ -348,6 +374,8 @@ pub fn peer_terminated(tasks: &mut [Option<Task>; MAX_TASKS], exited: usize) {
                 wait,
                 Some(Wait::Receive {
                     sender: Some(sender)
+                } | Wait::ReceiveTimeout {
+                    sender: Some(sender)
                 } | Wait::ReceiveOrNotify {
                     sender: Some(sender)
                 }) if sender == exited
@@ -365,6 +393,7 @@ pub fn peer_terminated(tasks: &mut [Option<Task>; MAX_TASKS], exited: usize) {
                 let waiting: Option<Wait> = kani::any();
                 kani::assume(state != TaskState::Blocked || waiting.is_some());
                 kani::assume(waiting != Some(Wait::Receive { sender: None }));
+                kani::assume(waiting != Some(Wait::ReceiveTimeout { sender: None }));
                 let mut candidate = task(id, state, waiting);
                 if id == exited {
                     candidate.state = TaskState::Terminated;

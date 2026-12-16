@@ -4,8 +4,9 @@
 
 **REQ-PLAT-004.** For the RP2350 port, the kernel and user image execute in SRAM. Each
 task has a 16 KiB aligned private region, selected in one NAPOT entry; the
-shared user code occupies a separate aligned 4 KiB NAPOT entry. QEMU retains
-its existing 12 KiB TOR layout. RP2350 implements eight configurable PMP
+shared user code occupies a separate aligned 8 KiB NAPOT entry. Five private
+task regions are reserved: 12 KiB TOR regions on QEMU and 16 KiB NAPOT regions
+on RP2350. RP2350 implements eight configurable PMP
 entries with 32-byte minimum granularity and hardwired U-mode-permissive ROM,
 peripheral and SIO entries. A lower-numbered dynamically configured catch-all
 deny entry must override those defaults, except where an explicit user code,
@@ -27,12 +28,12 @@ linker symbols, not fixed sizes for variable-length kernel sections.
 | 3 | `_data_start` to `_data_end` | Initialized kernel data, ending on a 4 KiB boundary. |
 | 4 | `_bss_start` to `_bss_end` | `NOLOAD` zero-initialized kernel data, ending on a 4 KiB boundary. |
 | 5 | `.stack` | Two dedicated 64 KiB M-mode stacks, one per supported hart, followed by alignment to `_kernel_end`. |
-| 6 | `_user_start` to `_user_code_end` | Shared `.user.text`, exactly one 4 KiB page including padding. |
-| 7 | `_user_code_end` to `_user_tasks_end` | Four consecutive private 12 KiB task data/stack regions, reserved as `NOLOAD`. `_user_end` is the end of slot 0. |
+| 6 | `_user_start` to `_user_code_end` | Shared `.user.text`, exactly one aligned 8 KiB region including padding. |
+| 7 | `_user_code_end` to `_user_tasks_end` | Five consecutive private 12 KiB task data/stack regions, reserved as `NOLOAD`. `_user_end` is the end of slot 0. |
 
 Boot clears kernel BSS; task creation clears its own entire 12 KiB region and
 initializes its stack pointer to the region's end. User code entries must be
-two-byte aligned and inside the shared code page.
+two-byte aligned and inside the shared code region.
 
 ## Per-task PMP policy
 
@@ -43,7 +44,7 @@ M-mode. On QEMU the effective entries are configured in priority order:
 | Entry | Address mode | U-mode permission |
 |---|---|---|
 | 0 | OFF | Lower bound for entry 1. |
-| 1 | TOR | Shared user code page: read and execute, not write. |
+| 1 | TOR | Shared user code region: read and execute, not write. |
 | 2 | OFF | Lower bound for entry 3. |
 | 3 | TOR | Current task's private 12 KiB region: read and write, not execute. |
 | 4 | NAPOT or OFF | Optional current-task MMIO grant: read and write, not execute. |

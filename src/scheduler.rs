@@ -119,7 +119,13 @@ impl Scheduler {
             {
                 continue;
             }
-            assert!(matches!(task.waiting, Some(Wait::Sleep | Wait::Budget)));
+            match task.waiting {
+                Some(Wait::ReceiveTimeout { .. }) => {
+                    task.context.registers[10] = crate::ipc::TIMED_OUT;
+                }
+                Some(Wait::Sleep | Wait::Budget) => {}
+                _ => panic!("timer deadline belongs to a non-timed wait"),
+            }
             task.state = TaskState::Ready;
             task.waiting = None;
             task.wake_deadline_ticks = None;
@@ -526,8 +532,8 @@ pub fn sysinfo(frame: &mut TrapFrame) {
             pmp_mode: Platform::PMP_MODE,
             timer_frequency_hz: Platform::timer_freq_hz(),
             max_tasks: MAX_TASKS as u64,
-            syscall_abi_version: 2,
-            shell_protocol_version: 2,
+            syscall_abi_version: 3,
+            shell_protocol_version: 3,
             active_harts: crate::cpu::active_harts() as u64,
             max_harts: crate::cpu::MAX_HARTS as u64,
         };
@@ -992,6 +998,62 @@ pub fn handle_ipc(frame: &mut TrapFrame, mepc: usize, send: bool, notify: bool) 
     });
 }
 
+pub fn receive_timeout(frame: &mut TrapFrame, mepc: usize) {
+    let hart = cpu::hart_id();
+    with_state(|state| {
+        let current = current_task(hart);
+        let timeout_ms = frame.registers[11];
+        let deadline = if timeout_ms == 0 {
+            None
+        } else {
+            match sleep_deadline(
+                crate::timer::time(),
+                timeout_ms,
+                crate::timer::timer_freq_hz(),
+            ) {
+                Some(deadline) => Some(deadline),
+                None => {
+                    frame.registers[10] = crate::ipc::INVALID;
+                    return;
+                }
+            }
+        };
+        match crate::ipc::receive(&mut state.tasks, current, frame) {
+            crate::ipc::Action::Block(Wait::Receive { sender: _ }) if timeout_ms == 0 => {
+                frame.registers[10] = crate::ipc::TIMED_OUT;
+            }
+            crate::ipc::Action::Block(Wait::Receive { sender }) => {
+                let Some(deadline) = deadline else {
+                    unreachable!("positive receive timeout has a deadline")
+                };
+                state.tasks[current].as_mut().unwrap().ticks_used_in_quantum = 0;
+                state.save_current(
+                    hart,
+                    frame,
+                    mepc,
+                    TaskState::Blocked,
+                    Some(Wait::ReceiveTimeout { sender }),
+                );
+                state.tasks[current].as_mut().unwrap().wake_deadline_ticks = Some(deadline);
+                notify_hart_if_needed(state, hart);
+                state.switch(hart, frame, current, SwitchReason::Block);
+            }
+            crate::ipc::Action::Continue { woken: Some(woken) }
+                if state.tasks[woken].unwrap().priority
+                    > state.tasks[current].unwrap().priority =>
+            {
+                state.save_current(hart, frame, mepc, TaskState::Ready, None);
+                notify_hart_if_needed(state, hart);
+                state.switch(hart, frame, current, SwitchReason::Wake);
+            }
+            crate::ipc::Action::Continue { .. } => {}
+            crate::ipc::Action::Block(_) => {
+                unreachable!("receive returned an unexpected wait kind")
+            }
+        }
+    });
+}
+
 pub fn wait_notify(frame: &mut TrapFrame, mepc: usize) {
     let hart = cpu::hart_id();
     with_state(|state| {
@@ -1362,6 +1424,7 @@ mod tests {
         scheduler.tasks[2].as_mut().unwrap().state = TaskState::Blocked;
         scheduler.tasks[3].as_mut().unwrap().priority = u8::MAX;
         scheduler.tasks[3].as_mut().unwrap().state = TaskState::Terminated;
+        scheduler.tasks[4].as_mut().unwrap().state = TaskState::Terminated;
         assert_eq!(scheduler.next_ready(0, 0), Some(1));
 
         scheduler.tasks[0].as_mut().unwrap().priority = u8::MAX;

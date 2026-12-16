@@ -4,6 +4,10 @@ pub const CMD_GPIO_SET_HIGH: usize = 1;
 pub const CMD_GPIO_SET_LOW: usize = 2;
 pub const CMD_GPIO_TOGGLE: usize = 3;
 pub const CMD_GPIO_GET_STATE: usize = 4;
+pub const CMD_WORKER_BLINK: usize = 1;
+pub const CMD_WORKER_STOP: usize = 2;
+pub const CMD_WORKER_SPIN: usize = 3;
+pub const BLINK_POLL_MS: usize = 10;
 
 global_asm!(
     r#"
@@ -18,7 +22,7 @@ gpio_server_task:
     li s2, {sio_base}
     .endif
 .Lgpio_receive:
-    li a0, 1
+    li a0, -1
     li a7, {sys_recv}
     ecall
     li t0, -2
@@ -89,6 +93,125 @@ gpio_server_task:
     rp2350 = const cfg!(feature = "platform-rp2350") as usize,
 );
 
+global_asm!(
+    r#"
+    .section .user.text,"ax"
+    .option push
+    .option norelax
+    .balign 4
+    .global demo_worker_task
+demo_worker_task:
+    li s1, 0
+    li s2, 0
+    li s3, 0
+.Lworker_receive:
+    beqz s1, .Lworker_wait
+    li a0, 1
+    li a1, {poll_ms}
+    li a7, {sys_recv_timeout}
+    ecall
+    li t0, {timed_out}
+    beq a0, t0, .Lworker_timeout
+    j .Lworker_validate_message
+.Lworker_wait:
+    li a0, 1
+    li a7, {sys_recv}
+    ecall
+    li t0, -2
+    beq a0, t0, .Lworker_exit
+.Lworker_validate_message:
+    li t0, 1
+    bne a0, t0, .Lworker_fail
+    mv s4, a0
+    li t0, {blink}
+    beq a1, t0, .Lworker_blink
+    li t0, {stop}
+    beq a1, t0, .Lworker_stop
+    li t0, {spin}
+    beq a1, t0, .Lworker_spin
+    li a1, -1
+    li a2, 0
+    j .Lworker_reply
+.Lworker_blink:
+    li t0, 50
+    bltu a2, t0, .Lworker_bad_interval
+    li t0, 5000
+    bltu t0, a2, .Lworker_bad_interval
+    mv s2, a2
+    li s3, 0
+    li s1, 1
+    li a1, 0
+    li a2, 1
+    j .Lworker_reply
+.Lworker_bad_interval:
+    li a1, -1
+    li a2, 0
+    j .Lworker_reply
+.Lworker_stop:
+    li s1, 0
+    li s2, 0
+    li s3, 0
+    li a1, 0
+    li a2, 0
+.Lworker_reply:
+    mv a0, s4
+    li a7, {sys_send}
+    ecall
+    bnez a0, .Lworker_fail
+    j .Lworker_receive
+.Lworker_spin:
+    mv a0, s4
+    li a1, 0
+    li a2, 0
+    li a7, {sys_send}
+    ecall
+    bnez a0, .Lworker_fail
+    li t0, {spin_iterations}
+.Lworker_spin_loop:
+    addi t0, t0, -1
+    bnez t0, .Lworker_spin_loop
+    j .Lworker_receive
+.Lworker_timeout:
+    addi s3, s3, {poll_ms}
+    bltu s3, s2, .Lworker_receive
+    sub s3, s3, s2
+    li a0, 2
+    li a1, {gpio_toggle}
+    li a7, {sys_send}
+    ecall
+    bnez a0, .Lworker_fail
+    li a0, 2
+    li a7, {sys_recv}
+    ecall
+    li t0, 2
+    bne a0, t0, .Lworker_fail
+    bnez a1, .Lworker_fail
+    j .Lworker_receive
+.Lworker_exit:
+    li a0, 0
+    li a7, {sys_exit}
+    ecall
+    unimp
+.Lworker_fail:
+    li a0, 1
+    li a7, {sys_exit}
+    ecall
+    unimp
+    .option pop
+"#,
+    sys_recv = const crate::user::SYS_RECV,
+    sys_recv_timeout = const crate::user::SYS_RECV_TIMEOUT,
+    sys_send = const crate::user::SYS_SEND,
+    sys_exit = const crate::user::SYS_EXIT,
+    timed_out = const crate::ipc::TIMED_OUT,
+    blink = const CMD_WORKER_BLINK,
+    stop = const CMD_WORKER_STOP,
+    spin = const CMD_WORKER_SPIN,
+    poll_ms = const BLINK_POLL_MS,
+    spin_iterations = const 40_000_000usize,
+    gpio_toggle = const CMD_GPIO_TOGGLE,
+);
+
 #[cfg(test)]
 global_asm!(
     r#"
@@ -134,6 +257,8 @@ gpio_mmio_write_probe:
 
 extern "C" {
     pub fn gpio_server_task();
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn demo_worker_task();
     #[cfg(test)]
     pub fn gpio_unauthorized_sender();
     #[cfg(test)]

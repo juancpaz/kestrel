@@ -224,13 +224,22 @@ fn run_demo() -> ! {
         CapObject::TaskEndpoint(1),
         CapRights::SEND.union(CapRights::RECV),
     );
+    gpio_caps.slots[2] = Capability::new(
+        CapObject::TaskEndpoint(4),
+        CapRights::SEND.union(CapRights::RECV),
+    );
     let mut shell_caps = CSpace::EMPTY;
     shell_caps.slots[0] = Capability::new(
         CapObject::TaskEndpoint(0),
         CapRights::SEND.union(CapRights::RECV),
     );
+    shell_caps.slots[1] = Capability::new(CapObject::TaskEndpoint(2), CapRights::RECV);
     shell_caps.slots[2] = Capability::new(
         CapObject::FaultTrigger,
+        CapRights::SEND.union(CapRights::RECV),
+    );
+    shell_caps.slots[4] = Capability::new(
+        CapObject::TaskEndpoint(2),
         CapRights::SEND.union(CapRights::RECV),
     );
     shell_caps.slots[5] = Capability::new(
@@ -239,10 +248,25 @@ fn run_demo() -> ! {
     );
     shell_caps.slots[6] = Capability::new(
         CapObject::TaskEndpoint(3),
+        CapRights::SEND
+            .union(CapRights::RECV)
+            .union(CapRights::GRANT),
+    );
+    shell_caps.slots[7] = Capability::new(
+        CapObject::TaskEndpoint(4),
         CapRights::SEND.union(CapRights::RECV),
     );
     let mut fault_caps = CSpace::EMPTY;
     fault_caps.slots[1] = Capability::new(CapObject::TaskEndpoint(1), CapRights::RECV);
+    let mut worker_caps = CSpace::EMPTY;
+    worker_caps.slots[1] = Capability::new(
+        CapObject::TaskEndpoint(1),
+        CapRights::SEND.union(CapRights::RECV),
+    );
+    worker_caps.slots[2] = Capability::new(
+        CapObject::TaskEndpoint(3),
+        CapRights::SEND.union(CapRights::RECV),
+    );
 
     scheduler::run_smp(&[
         task::TaskSpec {
@@ -280,6 +304,14 @@ fn run_demo() -> ! {
             owned_irq: None,
             cpu_budget_ticks: None,
             cspace: gpio_caps,
+        },
+        task::TaskSpec {
+            entry: user_gpio::demo_worker_task as *const () as usize,
+            priority: 0,
+            mmio: None,
+            owned_irq: None,
+            cpu_budget_ticks: None,
+            cspace: worker_caps,
         },
     ])
 }
@@ -354,10 +386,11 @@ mod tests {
         assert!(boundaries
             .iter()
             .all(|address| address.is_multiple_of(4096)));
+        assert!(boundaries[9].is_multiple_of(8192));
         assert!(boundaries.windows(2).all(|pair| pair[0] <= pair[1]));
         assert_eq!(addr_of!(_user_data_start) as usize, boundaries[10]);
-        assert_eq!(boundaries[10] - boundaries[9], 4096);
-        assert_eq!(boundaries[11] - boundaries[9], 16 * 1024);
+        assert_eq!(boundaries[10] - boundaries[9], 8192);
+        assert_eq!(boundaries[11] - boundaries[9], 20 * 1024);
     }
 
     #[test_case]
@@ -497,6 +530,27 @@ mod tests {
                     crate::scheduler::SwitchReason::Timer | crate::scheduler::SwitchReason::Wake
                 )
         }));
+    }
+
+    #[test_case]
+    fn receive_timeout_expires_without_a_message() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+
+        let mut receiver = ipc_spec(crate::user::user_receive_timeout, 9);
+        receiver.cspace = CSpace::EMPTY;
+        receiver.cspace.slots[0] = Capability::new(CapObject::TaskEndpoint(1), CapRights::RECV);
+        let sender = crate::task::TaskSpec {
+            entry: crate::user::task_beta as *const () as usize,
+            priority: 1,
+            mmio: None,
+            owned_irq: None,
+            cpu_budget_ticks: None,
+            cspace: CSpace::EMPTY,
+        };
+        let report = crate::scheduler::run(&[receiver, sender]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
     }
 
     #[test_case]
@@ -789,7 +843,7 @@ mod tests {
     }
 
     #[test_case]
-    fn scheduler_supports_four_tasks() {
+    fn scheduler_supports_five_tasks() {
         let spec = crate::task::TaskSpec {
             entry: crate::user::user_check_registers as *const () as usize,
             priority: 1,
@@ -1402,7 +1456,7 @@ mod tests {
                 detail: 2,
             })
         );
-        for task in report.tasks.into_iter().skip(1) {
+        for task in report.tasks.into_iter().skip(1).take(3) {
             assert_success(task);
         }
     }

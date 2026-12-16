@@ -3,7 +3,7 @@
 ## Tasks and transitions
 
 **REQ-SCHED-001.**
-The scheduler has at most four task slots, with IDs assigned in input order
+The scheduler has at most five task slots, with IDs assigned in input order
 starting at zero. Each task has a `u8` priority, saved native-word register
 context and `mepc`, optional MMIO and IRQ ownership, and one wait reason. A
 task also carries an optional `cpu_budget_ticks: u32`, a
@@ -18,7 +18,7 @@ expirations while it is running; this is not precise elapsed CPU time.
 | New | Ready | The kernel constructs a task from a valid `TaskSpec`. |
 | Ready | Running | The scheduler selects the task. |
 | Running | Ready | Timer preemption, yield, or immediate rescheduling after waking a higher-priority task. The scheduler may immediately select the same task. |
-| Running | Blocked | Send, receive, receive-or-notify, or notification wait cannot complete immediately; a positive `SYS_SLEEP_MS`; or CPU-budget throttling. |
+| Running | Blocked | Send, receive, timed receive, receive-or-notify, or notification wait cannot complete immediately; a positive `SYS_SLEEP_MS`; or CPU-budget throttling. |
 | Blocked | Ready | A matching IPC rendezvous, eligible IRQ notification, peer-termination error, or expired timer deadline completes the wait. |
 | Running | Terminated | Exit syscall, unrecognized syscall, or U-mode exception. |
 
@@ -73,7 +73,8 @@ to a matching blocked receiver or blocks the sender with those words in its
 saved context. Receive consumes a matching blocked sender or blocks. Send
 success means the message was delivered, not that the recipient replied.
 Replies are separate sends and can themselves block. There are no message
-queues, timeouts, or implicit reply capabilities.
+queues or implicit reply capabilities; `SYS_RECV_TIMEOUT` provides only a
+bounded timer deadline for a receive.
 
 **REQ-IPC-002.** A receive may filter by a sender capability or use `usize::MAX`
 for any sender with a `RECV` capability in the caller's CSpace. A successful
@@ -89,6 +90,16 @@ peer error when its selected sender terminates.
 When a grant adds a `RECV` capability to a task already blocked in an
 any-sender receive, the kernel immediately matches the lowest-ID eligible
 blocked sender, if any, and wakes both parties.
+
+**REQ-IPC-006.** `SYS_RECV_TIMEOUT` applies the same local-handle and `RECV`
+authorization as `SYS_RECV`. It first consumes a matching blocked sender; if
+none is available, a zero timeout returns `TIMED_OUT`, while a positive timeout
+blocks until a message, peer termination, or its checked absolute deadline.
+Message arrival and timeout completion are serialized by `KernelLock`, so one
+outcome wins and the other cannot overwrite it. On timeout, `a0` is
+`TIMED_OUT`; on receive, the returned sender handle and payload match the
+ordinary receive ABI. Timer expiry makes the task ready and programs the next
+nearest deadline as for `SYS_SLEEP_MS`.
 
 ## External interrupts and notifications
 

@@ -97,6 +97,18 @@ shell_task:
     jal ra, .Lsh_equal
     bnez a0, .Lsh_fault
     mv a0, s0
+    la a1, .Lsh_fault_mem_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_fault
+    mv a0, s0
+    la a1, .Lsh_fault_cap_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_fault_cap
+    mv a0, s0
+    la a1, .Lsh_fault_spin_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_fault_spin
+    mv a0, s0
     la a1, .Lsh_led_on_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_led_on
@@ -113,6 +125,10 @@ shell_task:
     jal ra, .Lsh_equal
     bnez a0, .Lsh_led_status
     mv a0, s0
+    la a1, .Lsh_led_blink_off_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_led_blink_off
+    mv a0, s0
     la a1, .Lsh_sysinfo_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_sysinfo
@@ -128,6 +144,18 @@ shell_task:
     la a1, .Lsh_bootsel_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_bootsel
+    mv a0, s0
+    la a1, .Lsh_grant_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_grant_usage
+    mv a0, s0
+    la a1, .Lsh_grant_prefix
+    jal ra, .Lsh_starts_with
+    bnez a0, .Lsh_grant_parse
+    mv a0, s0
+    la a1, .Lsh_led_blink_prefix
+    jal ra, .Lsh_starts_with
+    bnez a0, .Lsh_led_blink_parse
     mv a0, s0
     la a1, .Lsh_sleep_cmd
     jal ra, .Lsh_equal
@@ -358,6 +386,156 @@ shell_task:
     la a0, .Lsh_bootsel_unsupported_text
     jal ra, .Lsh_puts
     j .Lsh_done
+.Lsh_grant_parse:
+    mv a0, s0
+    addi a0, a0, 6
+    jal ra, .Lsh_parse_decimal
+    beqz a0, .Lsh_grant_usage
+    li t0, {max_caps}
+    bgeu a1, t0, .Lsh_grant_usage
+    mv s4, a1
+    mv t0, a2
+    lbu t1, 0(t0)
+    li t2, 32
+    bne t1, t2, .Lsh_grant_usage
+    addi a0, t0, 1
+    jal ra, .Lsh_parse_decimal
+    beqz a0, .Lsh_grant_usage
+    li t0, {max_tasks}
+    bgeu a1, t0, .Lsh_grant_usage
+    mv s5, a1
+    mv t0, a2
+    lbu t1, 0(t0)
+    li t2, 32
+    bne t1, t2, .Lsh_grant_usage
+    addi s8, t0, 1
+    li s6, 0
+.Lsh_grant_rights_loop:
+    mv a0, s8
+    la a1, .Lsh_right_send
+    jal ra, .Lsh_right_token
+    bnez a0, .Lsh_grant_right_send
+    mv a0, s8
+    la a1, .Lsh_right_recv
+    jal ra, .Lsh_right_token
+    bnez a0, .Lsh_grant_right_recv
+    mv a0, s8
+    la a1, .Lsh_right_irq
+    jal ra, .Lsh_right_token
+    bnez a0, .Lsh_grant_right_irq
+    mv a0, s8
+    la a1, .Lsh_right_sysinfo
+    jal ra, .Lsh_right_token
+    bnez a0, .Lsh_grant_right_sysinfo
+    mv a0, s8
+    la a1, .Lsh_right_grant
+    jal ra, .Lsh_right_token
+    bnez a0, .Lsh_grant_right_grant
+    mv a0, s8
+    la a1, .Lsh_right_reboot
+    jal ra, .Lsh_right_token
+    bnez a0, .Lsh_grant_right_reboot
+    j .Lsh_grant_bad_rights
+.Lsh_grant_right_send:
+    ori s6, s6, 1
+    j .Lsh_grant_right_advance
+.Lsh_grant_right_recv:
+    ori s6, s6, 2
+    j .Lsh_grant_right_advance
+.Lsh_grant_right_irq:
+    ori s6, s6, 4
+    j .Lsh_grant_right_advance
+.Lsh_grant_right_sysinfo:
+    ori s6, s6, 8
+    j .Lsh_grant_right_advance
+.Lsh_grant_right_grant:
+    ori s6, s6, 16
+    j .Lsh_grant_right_advance
+.Lsh_grant_right_reboot:
+    ori s6, s6, 32
+.Lsh_grant_right_advance:
+    mv s8, a1
+    lbu t0, 0(s8)
+    bnez t0, .Lsh_grant_rights_loop
+    li s7, 0
+.Lsh_grant_target_scan:
+    li t0, {max_caps}
+    bgeu s7, t0, .Lsh_grant_target_error
+    mv a0, s7
+    mv a1, s2
+    li a7, {cap_info}
+    ecall
+    li t0, {invalid_cap}
+    beq a0, t0, .Lsh_grant_target_next
+    bnez a0, .Lsh_fail
+    lw t0, 8(s2)
+    li t1, 1
+    bne t0, t1, .Lsh_grant_target_next
+    lw t0, 16(s2)
+    bne t0, s5, .Lsh_grant_target_next
+    lw t0, 24(s2)
+    andi t0, t0, 1
+    beqz t0, .Lsh_grant_target_next
+    mv a0, s4
+    mv a1, s7
+    mv a2, s6
+    li a7, {grant}
+    ecall
+    li t0, {max_caps}
+    bltu a0, t0, .Lsh_grant_success
+    li t0, {permission_denied}
+    beq a0, t0, .Lsh_grant_denied
+    li t0, {cap_space_full}
+    beq a0, t0, .Lsh_grant_full
+    li t0, {peer_gone}
+    beq a0, t0, .Lsh_grant_peer_gone
+    li t0, {invalid_cap}
+    beq a0, t0, .Lsh_grant_invalid_cap
+    j .Lsh_grant_invalid
+.Lsh_grant_target_next:
+    addi s7, s7, 1
+    j .Lsh_grant_target_scan
+.Lsh_grant_success:
+    mv s9, a0
+    la a0, .Lsh_grant_success_text
+    jal ra, .Lsh_puts
+    addi a0, s9, 48
+    jal ra, .Lsh_putc
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_grant_target_error:
+    la a0, .Lsh_grant_target_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_grant_denied:
+    la a0, .Lsh_grant_denied_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_grant_full:
+    la a0, .Lsh_grant_full_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_grant_peer_gone:
+    la a0, .Lsh_grant_peer_gone_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_grant_invalid_cap:
+    la a0, .Lsh_grant_invalid_cap_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_grant_invalid:
+    la a0, .Lsh_grant_invalid_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_grant_usage:
+    la a0, .Lsh_grant_usage_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_grant_bad_rights:
+    la a0, .Lsh_grant_bad_rights_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
 .Lsh_sleep_parse:
     lbu t1, 0(t0)
     beqz t1, .Lsh_bad_sleep
@@ -464,6 +642,7 @@ shell_task:
     addi s4, s4, 1
     j .Lsh_ps_next
 .Lsh_fault:
+.Lsh_fault_mem:
     li a0, 2
     li a1, 1
     li a7, {send}
@@ -489,17 +668,76 @@ shell_task:
     la a0, .Lsh_fault_text
     jal ra, .Lsh_puts
     j .Lsh_done
+.Lsh_fault_cap:
+    li a0, 1
+    li a1, 0
+    li a7, {send}
+    ecall
+    li t0, {permission_denied}
+    beq a0, t0, .Lsh_fault_cap_denied
+    la a0, .Lsh_fault_cap_unexpected_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_fault_cap_denied:
+    la a0, .Lsh_fault_cap_denied_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_fault_spin:
+    li s4, {worker_spin}
+    li s5, 0
+    jal ra, .Lsh_worker_request
+    bnez a1, .Lsh_fail
+    la a0, .Lsh_fault_spin_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
 .Lsh_led_on:
     li s4, {gpio_set_high}
-    j .Lsh_led_request
+    j .Lsh_led_stop_before_gpio
 .Lsh_led_off:
     li s4, {gpio_set_low}
-    j .Lsh_led_request
+    j .Lsh_led_stop_before_gpio
 .Lsh_led_toggle:
     li s4, {gpio_toggle}
-    j .Lsh_led_request
+    j .Lsh_led_stop_before_gpio
 .Lsh_led_status:
     li s4, {gpio_get_state}
+    j .Lsh_led_request
+.Lsh_led_blink_off:
+    li s4, {worker_stop}
+    li s5, 0
+    jal ra, .Lsh_worker_request
+    bnez a1, .Lsh_fail
+    li s4, {gpio_set_low}
+    j .Lsh_led_request
+.Lsh_led_blink_parse:
+    mv a0, s0
+    addi a0, a0, 10
+    jal ra, .Lsh_parse_decimal
+    beqz a0, .Lsh_bad_blink
+    li t0, 50
+    bltu a1, t0, .Lsh_bad_blink
+    li t0, 5000
+    bltu t0, a1, .Lsh_bad_blink
+    lbu t0, 0(a2)
+    bnez t0, .Lsh_bad_blink
+    mv s5, a1
+    li s4, {worker_blink}
+    jal ra, .Lsh_worker_request
+    bnez a1, .Lsh_bad_blink
+    la a0, .Lsh_led_blink_started_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_bad_blink:
+    la a0, .Lsh_bad_blink_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_led_stop_before_gpio:
+    mv s6, s4
+    li s4, {worker_stop}
+    li s5, 0
+    jal ra, .Lsh_worker_request
+    bnez a1, .Lsh_fail
+    mv s4, s6
 .Lsh_led_request:
     li a0, 6
     mv a1, s4
@@ -519,6 +757,20 @@ shell_task:
 .Lsh_led_print_off:
     la a0, .Lsh_led_off_text
     jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_worker_request:
+    li a0, 7
+    mv a1, s4
+    mv a2, s5
+    li a7, {send}
+    ecall
+    bnez a0, .Lsh_fail
+    li a0, 7
+    li a7, {recv}
+    ecall
+    li t0, 7
+    bne a0, t0, .Lsh_fail
+    ret
 .Lsh_done:
     li s1, 0
     li s6, 0
@@ -617,6 +869,74 @@ shell_task:
     addi sp, sp, 16
     ret
 
+.Lsh_starts_with:
+    lbu t0, 0(a1)
+    beqz t0, .Lsh_starts_with_yes
+    lbu t1, 0(a0)
+    bne t0, t1, .Lsh_starts_with_no
+    addi a0, a0, 1
+    addi a1, a1, 1
+    j .Lsh_starts_with
+.Lsh_starts_with_yes:
+    li a0, 1
+    ret
+.Lsh_starts_with_no:
+    li a0, 0
+    ret
+.Lsh_parse_decimal:
+    mv t0, a0
+    li t1, 0
+    li t2, 0
+    li t4, 10
+.Lsh_parse_decimal_digit:
+    lbu t3, 0(t0)
+    beqz t3, .Lsh_parse_decimal_done
+    li t5, 32
+    beq t3, t5, .Lsh_parse_decimal_done
+    addi t3, t3, -48
+    li t5, 9
+    bgtu t3, t5, .Lsh_parse_decimal_invalid
+    mulhu t5, t1, t4
+    bnez t5, .Lsh_parse_decimal_invalid
+    mul t5, t1, t4
+    add t1, t5, t3
+    bltu t1, t5, .Lsh_parse_decimal_invalid
+    addi t2, t2, 1
+    addi t0, t0, 1
+    j .Lsh_parse_decimal_digit
+.Lsh_parse_decimal_done:
+    beqz t2, .Lsh_parse_decimal_invalid
+    li a0, 1
+    mv a1, t1
+    mv a2, t0
+    ret
+.Lsh_parse_decimal_invalid:
+    li a0, 0
+    ret
+.Lsh_right_token:
+    mv t0, a0
+    mv t1, a1
+.Lsh_right_token_compare:
+    lbu t2, 0(t1)
+    beqz t2, .Lsh_right_token_end
+    lbu t3, 0(t0)
+    bne t2, t3, .Lsh_right_token_no
+    addi t0, t0, 1
+    addi t1, t1, 1
+    j .Lsh_right_token_compare
+.Lsh_right_token_end:
+    lbu t2, 0(t0)
+    beqz t2, .Lsh_right_token_yes
+    li t3, 124
+    bne t2, t3, .Lsh_right_token_no
+    addi t0, t0, 1
+.Lsh_right_token_yes:
+    li a0, 1
+    mv a1, t0
+    ret
+.Lsh_right_token_no:
+    li a0, 0
+    ret
 .Lsh_equal:
     lbu t0, 0(a0)
     lbu t1, 0(a1)
@@ -755,22 +1075,43 @@ fault_task:
 .Lsh_ps_cmd: .asciz "ps"
 .Lsh_ticks_cmd: .asciz "ticks"
 .Lsh_fault_cmd: .asciz "fault"
+.Lsh_fault_mem_cmd: .asciz "fault mem"
+.Lsh_fault_cap_cmd: .asciz "fault cap"
+.Lsh_fault_spin_cmd: .asciz "fault spin"
 .Lsh_led_on_cmd: .asciz "led on"
 .Lsh_led_off_cmd: .asciz "led off"
 .Lsh_led_toggle_cmd: .asciz "led toggle"
 .Lsh_led_status_cmd: .asciz "led status"
+.Lsh_led_blink_off_cmd: .asciz "led blink off"
+.Lsh_led_blink_prefix: .asciz "led blink "
+.Lsh_grant_cmd: .asciz "grant"
+.Lsh_grant_prefix: .asciz "grant "
 .Lsh_sysinfo_cmd: .asciz "sysinfo"
 .Lsh_caps_cmd: .asciz "caps"
 .Lsh_pmp_cmd: .asciz "pmp"
 .Lsh_bootsel_cmd: .asciz "bootsel"
 .Lsh_sleep_cmd: .asciz "sleep"
 .Lsh_sleep_prefix: .asciz "sleep "
-.Lsh_help_text: .asciz "help ps ticks sleep <ms> fault sysinfo caps pmp bootsel led on|off|toggle|status\r\n"
+.Lsh_help_text: .asciz "help ps ticks sleep <ms> fault [mem|cap|spin] sysinfo caps pmp bootsel grant <slot> <target_task_id> <rights> led on|off|toggle|status|blink <ms>|blink off\r\n"
 .Lsh_led_on_text: .asciz "LED on\r\n"
 .Lsh_led_off_text: .asciz "LED off\r\n"
+.Lsh_led_blink_started_text: .asciz "LED blink started\r\n"
+.Lsh_bad_blink_text: .asciz "invalid blink interval (50..5000 ms)\r\n"
 .Lsh_long_text: .asciz "line too long\r\n"
 .Lsh_unknown_text: .asciz "unknown command\r\n"
 .Lsh_bad_sleep_text: .asciz "invalid sleep duration\r\n"
+.Lsh_fault_cap_denied_text: .asciz "fault cap: ERR_PERMISSION_DENIED\r\n"
+.Lsh_fault_cap_unexpected_text: .asciz "fault cap: expected permission denial\r\n"
+.Lsh_fault_spin_text: .asciz "fault spin started\r\n"
+.Lsh_grant_success_text: .asciz "capability delegated, handle "
+.Lsh_grant_usage_text: .asciz "usage: grant <slot> <target_task_id> <rights>\r\n"
+.Lsh_grant_bad_rights_text: .asciz "invalid grant rights\r\n"
+.Lsh_grant_target_text: .asciz "grant target has no local SEND endpoint\r\n"
+.Lsh_grant_denied_text: .asciz "grant denied: ERR_PERMISSION_DENIED\r\n"
+.Lsh_grant_full_text: .asciz "grant failed: CAP_SPACE_FULL\r\n"
+.Lsh_grant_peer_gone_text: .asciz "grant failed: PEER_GONE\r\n"
+.Lsh_grant_invalid_cap_text: .asciz "grant failed: ERR_INVALID_CAP\r\n"
+.Lsh_grant_invalid_text: .asciz "grant failed: INVALID\r\n"
 .Lsh_overrun: .asciz "\r\nUART RX overrun\r\n"
 .Lsh_ticks_text: .asciz "ticks 0x"
 .Lsh_before_text: .asciz "before 0x"
@@ -827,12 +1168,20 @@ fault_task:
     cap_info = const crate::user::SYS_CAP_INFO,
     pmp_info = const crate::user::SYS_PMP_INFO,
     bootsel = const crate::user::SYS_BOOTSEL,
+    grant = const crate::user::SYS_CAP_GRANT,
     read = const crate::user_uart::CMD_UART_READ,
     write = const crate::user_uart::CMD_UART_WRITE,
     max_tasks = const crate::task::MAX_TASKS,
     max_caps = const crate::cap::MAX_CAPS_PER_TASK,
     max_pmp = const crate::pmp::MAX_PMP_REGIONS,
     word_bytes = const core::mem::size_of::<usize>(),
+    permission_denied = const crate::ipc::ERR_PERMISSION_DENIED,
+    invalid_cap = const crate::ipc::ERR_INVALID_CAP,
+    cap_space_full = const crate::ipc::CAP_SPACE_FULL,
+    peer_gone = const crate::ipc::PEER_GONE,
+    worker_blink = const crate::user_gpio::CMD_WORKER_BLINK,
+    worker_stop = const crate::user_gpio::CMD_WORKER_STOP,
+    worker_spin = const crate::user_gpio::CMD_WORKER_SPIN,
     gpio_set_high = const crate::user_gpio::CMD_GPIO_SET_HIGH,
     gpio_set_low = const crate::user_gpio::CMD_GPIO_SET_LOW,
     gpio_toggle = const crate::user_gpio::CMD_GPIO_TOGGLE,

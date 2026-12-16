@@ -4,7 +4,7 @@
 An `ecall` from U-mode selects the operation in `a7`. `a0..a4` are native
 `usize` words; only inputs and outputs specified below have defined ABI
 meaning. IPC copies `a1..a4` verbatim. `ANY = usize::MAX`; in examples below
-`MAX` means `usize::MAX` on the current architecture. Task IDs are 0–3.
+`MAX` means `usize::MAX` on the current architecture. Task IDs are 0–4.
 Syscalls may be issued concurrently by tasks on either supported hart. Their
 shared task, capability, IPC and scheduling state transitions are serialized
 by the single kernel lock; the lock is released before returning to U-mode or
@@ -29,8 +29,9 @@ accounting state and are not substituted for that ABI value.
 | 14 | `SYS_CAP_INFO` | `a0`: caller CSpace slot; `a1`: writable output address | Requires `SYSINFO`. Copies the fixed `CapSnapshot` for an occupied slot; an out-of-range slot returns `INVALID`, an empty slot returns `ERR_INVALID_CAP`, and an invalid output range returns `INVALID` without writing. |
 | 15 | `SYS_PMP_INFO` | `a0`: caller PMP entry index; `a1`: writable output address | Requires `SYSINFO`. Copies the fixed `PmpRegionSnapshot` for an active entry configured for the caller; an out-of-range index returns `INVALID`, an inactive entry returns `NOT_FOUND`, and an invalid output range returns `INVALID` without writing. |
 | 16 | `SYS_BOOTSEL` | None | Requires a capability with `REBOOT` or `SYSINFO`. RP2350 safely enters the ROM USB bootloader and does not return; QEMU returns `ERR_UNSUPPORTED` without panicking. |
+| 17 | `SYS_RECV_TIMEOUT` | `a0`: sender capability or `ANY`; `a1`: timeout in milliseconds | Like `SYS_RECV`, returns a caller-local sender handle and payload in `a0..a4`. If no message arrives before the deadline, returns `TIMED_OUT` in `a0`; zero milliseconds polls without blocking. |
 
-Syscalls 4–8 and 10–16 require an active scheduler; otherwise they return
+Syscalls 4–8 and 10–17 require an active scheduler; otherwise they return
 `UNAVAILABLE` in `a0`. For a positive sleep, milliseconds are converted to
 platform ticks using `ceil(ms * timer_freq_hz() / 1000)` and added to
 `timer_now_ticks()` with checked arithmetic. A conversion or addition overflow
@@ -41,6 +42,17 @@ before pending notifications, as is any specific sender capability and its
 `RECV` right. A pending notification takes precedence over checking whether
 the authorized sender is a live peer.
 
+**REQ-SYS-009.** `SYS_RECV_TIMEOUT` validates the sender capability and
+`RECV` authority using the same rules as `SYS_RECV`, then waits for at most
+the requested duration. The duration is converted to ticks with checked
+ceiling arithmetic; an unrepresentable duration or deadline returns
+`INVALID`. A zero duration checks for an already-blocked matching sender and
+otherwise returns `TIMED_OUT` without blocking. A positive duration that
+expires returns `TIMED_OUT`; a matching rendezvous or peer termination wins
+only if it is processed before the deadline under the kernel lock. A received
+message uses the same register layout as `SYS_RECV`. The timeout wait is
+preemptible and uses the caller's hart timer; it does not reserve CPU time.
+
 **REQ-SYS-005.** `SYS_SYSINFO` locates authorization in the caller's own
 kernel-resident CSpace; it does not accept a capability handle from the task.
 The output range must fit wholly within the caller's private writable RAM.
@@ -48,7 +60,7 @@ The output range must fit wholly within the caller's private writable RAM.
 order: `architecture` (32 or 64), `platform` (1 QEMU, 2 RP2350), `pmp_mode`
 (1 TOR, 2 NAPOT with 32-byte minimum granularity), `timer_frequency_hz`,
 `max_tasks`, `syscall_abi_version`, and `shell_protocol_version`. Both
-protocol versions are 2. The final fields are `active_harts` (the number of
+protocol versions are 3. The final fields are `active_harts` (the number of
 initialized `PerCpu` records registered with the scheduler) and `max_harts`
 (`MAX_HARTS`, currently 2). The copy may be unaligned and contains no pointers.
 The structure remains a fixed-size ABI record; callers must use the reported
@@ -112,6 +124,7 @@ message and reply protocol.
 | `MAX - 5` | `ERR_PERMISSION_DENIED` | A valid capability lacks a required right. |
 | `MAX - 6` | `ERR_INVALID_CAP` | The handle is out of range, empty, or references the wrong object type; `SYS_CAP_INFO` names an empty slot. |
 | `MAX - 7` | `ERR_UNSUPPORTED` | The selected platform does not implement the requested operation. |
+| `MAX - 8` | `TIMED_OUT` | `SYS_RECV_TIMEOUT` reached its deadline without receiving a message. |
 
 For `SYS_RECV_OR_NOTIFY`, `MAX` is the notification discriminator, not
 `INVALID`; the mask is in `a1` (and `a2` for the RV32 high half). For this combined syscall, an invalid endpoint

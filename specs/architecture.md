@@ -68,32 +68,42 @@ secondary-hart startup timeout leaves that hart inactive and must not prevent
 the primary hart from scheduling.
 
 The normal boot starts the IRQ-owning UART server, an interactive shell, a
-fault demonstration task and `gpio_server` in U-mode. The shell has
-task-inspection, UART endpoint, fault-trigger and GPIO endpoint capabilities
-but no MMIO grant; it uses synchronous IPC for UART input/output and GPIO
-requests. The servers and shell continue waiting for input rather than
-shutting down after the banner. Kernel diagnostic output still uses the
-platform's polling console.
+fault demonstration task, `gpio_server`, and a low-priority demonstration
+worker in U-mode. The shell has task-inspection, UART, fault, GPIO and worker
+capabilities but no MMIO grant; it uses synchronous IPC for UART input/output,
+GPIO requests, and worker control. The servers and shell continue waiting for
+input rather than shutting down after the banner. Kernel diagnostic output
+still uses the platform's polling console.
 
 **REQ-SHELL-001.** `kestrel-sh` displays `kestrel> `, accepts bounded lines
 without heap allocation, echoes input and supports backspace, carriage return
-and line feed. `help`, `ps`, `ticks`, `sleep <ms>`, `fault`, `sysinfo`,
-`caps`, `pmp`, and `bootsel` are built in. `ps` uses only `SYS_TASK_INFO`;
-`ps` reports the owning hart for `Running` tasks and `-` otherwise; `sysinfo`
-reports active and maximum harts. `ticks` and `sleep` use the time syscalls.
-Malformed or overflowing sleep arguments are rejected without sleeping.
+and line feed. `help`, `ps`, `ticks`, `sleep <ms>`, `fault [mem|cap|spin]`,
+`sysinfo`, `caps`, `pmp`, `bootsel`, `grant <slot> <target_task_id>
+<rights>`, and the `led` commands are built in. `ps` uses only
+`SYS_TASK_INFO`; it reports the owning hart for `Running` tasks and `-`
+otherwise. `sysinfo` reports active and maximum harts. `ticks` and `sleep`
+use the time syscalls. Malformed or overflowing numeric arguments are
+rejected without invoking a syscall.
 
 **REQ-SHELL-003.** `kestrel-sh` implements `led on`, `led off`, `led toggle`
-and `led status` as synchronous IPC requests to `gpio_server`. Its initial
-CSpace contains an explicit `SEND|RECV` endpoint capability to task 3; it has
-no direct GPIO/SIO MMIO mapping.
+and `led status` as synchronous IPC requests to `gpio_server`. `led blink
+<ms>` accepts 50 through 5000 milliseconds and delegates periodic toggling to
+the low-priority U-mode demonstration worker. While blinking, the worker uses
+`SYS_RECV_TIMEOUT` with a 10 ms control-poll interval, sends GPIO toggles to
+`gpio_server`, and accepts stop requests without holding up shell input.
+`led on`, `led off`, `led toggle`, and `led blink off` stop the active blink
+before applying their requested state; `led blink off` leaves the LED off.
+The shell has no direct GPIO/SIO MMIO mapping.
 
-**REQ-SHELL-002.** `fault` activates a preconfigured isolated task by IPC.
-That task attempts a store outside its PMP region and is terminated by the
-kernel on the resulting access fault. The shell remains operational and
-reports its terminated state via introspection. The demonstration is one-shot:
-the existing scheduler does not restart terminated task slots, and subsequent
-`fault` commands report that the demonstration has already terminated.
+**REQ-SHELL-002.** `fault mem` activates the preconfigured isolated task by
+IPC; `fault` without an argument remains an alias. That task attempts a store
+outside its PMP region and is terminated by the kernel on the resulting
+access fault. `fault cap` attempts `SYS_SEND` with a valid local endpoint
+capability lacking `SEND` and reports `ERR_PERMISSION_DENIED`. `fault spin`
+asks the low-priority U-mode demonstration worker to run a bounded,
+CPU-intensive loop; the worker acknowledges before computing and timer
+preemption lets the shell continue serving commands. The memory-fault
+demonstration is one-shot because terminated task slots are not restarted.
 
 ## Capabilities
 
@@ -108,19 +118,25 @@ cannot manufacture authority not already installed in that caller's CSpace.
 Handles are local indices, not cryptographic or globally unique tokens.
 
 **REQ-CAP-002.** The M-mode boot configuration installs capabilities explicitly.
-In normal boot, the shell has `SEND|RECV` for the UART server, `SYSINFO|REBOOT`,
-`SEND|RECV` for the singleton `FaultTrigger` (the preconfigured fault task in
-slot 2), and `SEND|RECV` for `gpio_server` (task 3). The UART server has
-`SEND|RECV` for the shell and `IRQ_CLAIM` for its owned UART IRQ. The fault
-task and `gpio_server` have `RECV` for the shell, and `gpio_server` has `SEND`
-for its authorized reply. No other authority, including `GRANT`, is installed;
-the shell's `SysInfo` capability is the only one with `REBOOT`. The singleton
-trigger does not create or restart tasks and
-cannot address an arbitrary task slot. The UART server uses handle 1 for the
-shell and 4 for the IRQ; the shell uses handles 0 for UART, 2 for the trigger,
-5 for `SysInfo` and 6 for `gpio_server`; the shell's `SysInfo` capability
-also has `REBOOT`; the fault task and `gpio_server` use
-handle 1 for the shell. These assignments are specific to normal boot.
+Normal task IDs are 0 for the UART server, 1 for the shell, 2 for the fault
+task, 3 for `gpio_server`, and 4 for the demonstration worker. In normal boot,
+the shell has `SEND|RECV` for the UART server, a `RECV`-only endpoint to task 2
+for the permission-fault demonstration, `SEND|RECV` for the singleton
+`FaultTrigger` (task 2), a separate `SEND|RECV` endpoint to task 2 for
+delegation, `SYSINFO|REBOOT`, and `SEND|RECV|GRANT` for `gpio_server` (task 3)
+plus `SEND|RECV` for the worker (task 4). The UART server has `SEND|RECV` for
+the shell and `IRQ_CLAIM` for its owned UART IRQ. The fault task and
+`gpio_server` have `RECV` for the shell; `gpio_server` and the worker have the
+endpoint rights needed to receive and reply to their authorized peers. Only
+the shell's GPIO endpoint has `GRANT`; only its `SysInfo` capability has
+`REBOOT`. The singleton trigger does not create or restart tasks and cannot
+address an arbitrary task slot. In normal boot, the UART server uses handle 1
+for the shell and 4 for the IRQ; the shell uses handles 0 for UART, 1 for its
+receive-only fault endpoint, 2 for `FaultTrigger`, 4 for the delegable fault
+endpoint, 5 for `SysInfo`, 6 for `gpio_server`, and 7 for the worker. The
+fault task and `gpio_server` use handle 1 for the shell; the worker uses handle
+1 for the shell and 2 for `gpio_server`. These assignments are specific to
+normal boot.
 
 **REQ-CAP-003.** `SYS_CAP_GRANT` copies a capability only when its source has
 `GRANT` and the caller also holds a `SEND` endpoint to the live destination
@@ -136,6 +152,22 @@ shell's system, capability, and active PMP snapshots through the bounded
 introspection syscalls. Output uses fixed columns and does not require heap
 allocation. `bootsel` invokes the authorized reboot syscall; on QEMU it
 prints the unsupported result and returns to the prompt.
+
+**REQ-SHELL-005.** `grant <slot> <target_task_id> <rights>` parses a source
+CSpace slot, destination task ID, and one or more `SEND`, `RECV`,
+`IRQ_CLAIM`, `SYSINFO`, `GRANT`, or `REBOOT` rights separated by `|`. It
+resolves a caller-local `TaskEndpoint` with `SEND` for the target and invokes
+`SYS_CAP_GRANT`; the kernel requires `GRANT` on the source and attenuates
+requested rights. It reports the returned destination slot or a clear error.
+Malformed arguments and targets without a suitable local endpoint are rejected
+without invoking the syscall.
+
+**REQ-SHELL-006.** The low-priority U-mode demonstration worker shares no
+mutable memory with the shell. It accepts shell control messages using
+`SYS_RECV_TIMEOUT`, forwards GPIO operations through its own endpoint to
+`gpio_server`, and uses bounded timer waits so stop commands are accepted
+within one control-poll interval while blinking. Its `fault spin` workload is
+finite and timer-preemptible.
 
 ## User-space GPIO driver
 

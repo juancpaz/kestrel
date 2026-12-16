@@ -16,6 +16,7 @@ pub const SYS_SYSINFO: usize = 13;
 pub const SYS_CAP_INFO: usize = 14;
 pub const SYS_PMP_INFO: usize = 15;
 pub const SYS_BOOTSEL: usize = 16;
+pub const SYS_RECV_TIMEOUT: usize = 17;
 
 xlen_global_asm!(
     r#"
@@ -465,7 +466,7 @@ user_task_info_valid:
     lbu t0, 41(sp)
     li t1, 2
     bne t0, t1, .Linfo_failure
-    li a0, 4
+    li a0, 5
     addi a1, sp, 1
     li a2, 5
     li a7, {sys_task_info}
@@ -574,6 +575,17 @@ user_diagnostics_unauthorized:
     bne a0, t0, .Linfo_failure
     li a0, 0
     j .Linfo_exit
+
+    .global user_receive_timeout
+user_receive_timeout:
+    li a0, 0
+    li a1, 1
+    li a7, {sys_recv_timeout}
+    ecall
+    li t0, -9
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    j .Linfo_exit
 .Linfo_failure:
     li a0, 1
 .Linfo_exit:
@@ -591,6 +603,7 @@ user_diagnostics_unauthorized:
     sys_cap_info = const SYS_CAP_INFO,
     sys_pmp_info = const SYS_PMP_INFO,
     sys_bootsel = const SYS_BOOTSEL,
+    sys_recv_timeout = const SYS_RECV_TIMEOUT,
     uart_base = const crate::task::MmioRegion::UART.start,
     task_stack_offset = const crate::pmp::TASK_MEMORY_SIZE - 16,
 );
@@ -666,6 +679,8 @@ extern "C" {
     pub fn user_diagnostics_pmp_info_bad_pointer();
     #[cfg(test)]
     pub fn user_diagnostics_unauthorized();
+    #[cfg(test)]
+    pub fn user_receive_timeout();
 }
 
 pub fn run(entry: usize) -> UserResult {

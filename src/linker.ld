@@ -51,19 +51,20 @@ SECTIONS
     . = ALIGN(4096);
     _kernel_end = .;
 
+    . = ALIGN(8192);
     _user_start = .;
     .user.text : {
         KEEP(*(.user.text))
-        . = ALIGN(4096);
+        . = ALIGN(8192);
     }
     _user_code_end = .;
-    ASSERT(_user_code_end - _user_start == 4096, "user code exceeds one page")
+    ASSERT(_user_code_end - _user_start == 8192, "user code exceeds two pages")
 
     .user.data (NOLOAD) : {
         _user_data_start = .;
         . += 12K;
         _user_end = .;
-        . += 36K;
+        . += 48K;
     }
     _user_tasks_end = .;
 }
