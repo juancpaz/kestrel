@@ -66,7 +66,7 @@ SECTIONS
         _user_end = .;
         _user_shell_bss = .;
         . += 1K;
-        . += 47K;
+        . += 59K;
     }
     _user_tasks_end = .;
 }

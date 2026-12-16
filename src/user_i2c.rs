@@ -1,0 +1,207 @@
+use core::arch::global_asm;
+
+pub const I2C_OP_PROBE: usize = 1;
+pub const I2C_OP_SCAN: usize = 2;
+const FIRST_ADDRESS: usize = 0x08;
+const LAST_ADDRESS: usize = 0x77;
+const PROBE_TIMEOUT_POLLS: usize = 10_000;
+
+global_asm!(
+    r#"
+    .section .user.text,"ax"
+    .option push
+    .option norelax
+    .balign 4
+    .global i2c_server_task
+i2c_server_task:
+    .if {rp2350}
+    li s7, {i2c_base}
+    sw zero, 0x6c(s7)
+    li t0, 0x65
+    sw t0, 0(s7)
+    li t0, 40
+    sw t0, 0x14(s7)
+    li t0, 80
+    sw t0, 0x18(s7)
+    li t0, 1
+    sw t0, 0x6c(s7)
+    .endif
+.Li2c_receive:
+    li a0, -1
+    li a7, {sys_recv}
+    ecall
+    li t0, {peer_gone}
+    beq a0, t0, .Li2c_exit
+    li t0, 1
+    bne a0, t0, .Li2c_fail
+    mv s0, a0
+    li t0, {probe}
+    beq a1, t0, .Li2c_probe_request
+    li t0, {scan}
+    beq a1, t0, .Li2c_scan_request
+    li a1, {invalid}
+    li a2, 0
+    li a3, 0
+    li a4, 0
+    j .Li2c_reply
+.Li2c_probe_request:
+    mv a0, a2
+    jal ra, .Li2c_valid_address
+    beqz a0, .Li2c_invalid_address
+    mv a0, a2
+    jal ra, .Li2c_probe
+    mv a1, a0
+    li a2, 0
+    li a3, 0
+    li a4, 0
+    j .Li2c_reply
+.Li2c_invalid_address:
+    li a1, {invalid}
+    li a2, 0
+    li a3, 0
+    li a4, 0
+    j .Li2c_reply
+.Li2c_scan_request:
+    li s2, 0
+    li s3, 0
+    li s4, 0
+    li s5, 0
+    li s6, {first_address}
+.Li2c_scan_next:
+    li t0, {last_address}
+    bgtu s6, t0, .Li2c_scan_reply
+    mv a0, s6
+    jal ra, .Li2c_probe
+    bnez a0, .Li2c_scan_advance
+    .if {word_bytes} == 8
+    srli t0, s6, 6
+    andi t1, s6, 63
+    .else
+    srli t0, s6, 5
+    andi t1, s6, 31
+    .endif
+    li t2, 1
+    sll t2, t2, t1
+    beqz t0, .Li2c_set_word0
+    li t3, 1
+    beq t0, t3, .Li2c_set_word1
+    li t3, 2
+    beq t0, t3, .Li2c_set_word2
+    or s5, s5, t2
+    j .Li2c_scan_advance
+.Li2c_set_word0:
+    or s2, s2, t2
+    j .Li2c_scan_advance
+.Li2c_set_word1:
+    or s3, s3, t2
+    j .Li2c_scan_advance
+.Li2c_set_word2:
+    or s4, s4, t2
+.Li2c_scan_advance:
+    addi s6, s6, 1
+    j .Li2c_scan_next
+.Li2c_scan_reply:
+    mv a1, s2
+    mv a2, s3
+    mv a3, s4
+    mv a4, s5
+.Li2c_reply:
+    mv a0, s0
+    li a7, {sys_send}
+    ecall
+    bnez a0, .Li2c_fail
+    j .Li2c_receive
+.Li2c_valid_address:
+    li t0, {first_address}
+    bltu a0, t0, .Li2c_address_invalid
+    li t0, {last_address}
+    bgtu a0, t0, .Li2c_address_invalid
+    li a0, 1
+    ret
+.Li2c_address_invalid:
+    li a0, 0
+    ret
+.Li2c_probe:
+    .if {rp2350}
+    lw t0, 0x54(s7)
+    sw a0, 0x04(s7)
+    li t0, 0x200
+    sw t0, 0x10(s7)
+    li t2, {probe_timeout}
+.Li2c_probe_wait:
+    lw t0, 0x34(s7)
+    andi t0, t0, 0x40
+    bnez t0, .Li2c_probe_nack_clear
+    lw t0, 0x70(s7)
+    andi t0, t0, 1
+    bnez t0, .Li2c_probe_again
+    lw t0, 0x74(s7)
+    beqz t0, .Li2c_probe_ack
+.Li2c_probe_again:
+    addi t2, t2, -1
+    bnez t2, .Li2c_probe_wait
+    li a0, 1
+    ret
+.Li2c_probe_nack_clear:
+    lw t0, 0x54(s7)
+    li a0, 1
+    ret
+.Li2c_probe_ack:
+    li a0, 0
+    ret
+    .else
+    li t0, 0x3c
+    beq a0, t0, .Li2c_probe_ack
+    li t0, 0x68
+    beq a0, t0, .Li2c_probe_ack
+    li a0, 1
+    ret
+.Li2c_probe_ack:
+    li a0, 0
+    ret
+    .endif
+.Li2c_exit:
+    li a0, 0
+    li a7, {sys_exit}
+    ecall
+    unimp
+.Li2c_fail:
+    li a0, 1
+    li a7, {sys_exit}
+    ecall
+    unimp
+
+    .global i2c_unauthorized_sender
+i2c_unauthorized_sender:
+    li a0, 0
+    li a1, {scan}
+    li a7, {sys_send}
+    ecall
+    li t0, {peer_gone}
+    bne a0, t0, .Li2c_fail
+    li a0, 0
+    li a7, {sys_exit}
+    ecall
+    unimp
+    .option pop
+"#,
+    sys_recv = const crate::user::SYS_RECV,
+    sys_send = const crate::user::SYS_SEND,
+    sys_exit = const crate::user::SYS_EXIT,
+    probe = const I2C_OP_PROBE,
+    scan = const I2C_OP_SCAN,
+    first_address = const FIRST_ADDRESS,
+    last_address = const LAST_ADDRESS,
+    probe_timeout = const PROBE_TIMEOUT_POLLS,
+    i2c_base = const crate::task::MmioRegion::I2C.start,
+    rp2350 = const cfg!(feature = "platform-rp2350") as usize,
+    word_bytes = const core::mem::size_of::<usize>(),
+    peer_gone = const crate::ipc::PEER_GONE,
+    invalid = const crate::ipc::INVALID,
+);
+
+extern "C" {
+    pub fn i2c_server_task();
+    #[cfg(test)]
+    pub fn i2c_unauthorized_sender();
+}

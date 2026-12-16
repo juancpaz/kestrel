@@ -68,10 +68,10 @@ secondary-hart startup timeout leaves that hart inactive and must not prevent
 the primary hart from scheduling.
 
 The normal boot starts the IRQ-owning UART server, an interactive shell, a
-fault demonstration task, `gpio_server`, and a low-priority demonstration
-worker in U-mode. The shell has task-inspection, UART, fault, GPIO and worker
-capabilities but no MMIO grant; it uses synchronous IPC for UART input/output,
-GPIO requests, and worker control. The servers and shell continue waiting for
+fault demonstration task, `gpio_server`, a low-priority demonstration worker,
+and `i2c_server` in U-mode. The shell has task-inspection, UART, fault, GPIO,
+worker and I2C capabilities but no MMIO grant; it uses synchronous IPC for
+UART input/output, GPIO requests, worker control, and I2C scans. The servers and shell continue waiting for
 input rather than shutting down after the banner. Kernel diagnostic output
 still uses the platform's polling console.
 
@@ -85,12 +85,19 @@ otherwise. `sysinfo` reports active and maximum harts. `ticks` and `sleep`
 use the time syscalls. Malformed or overflowing numeric arguments are
 rejected without invoking a syscall.
 
+**REQ-SHELL-010.** `i2c scan` sends one bounded `I2C_OP_SCAN` request to the
+dedicated `i2c_server` endpoint using its caller-local `SEND` capability. It
+prints each discovered seven-bit address as two hexadecimal digits, or a clear
+empty-bus message. The shell has no I2C MMIO mapping and does not access
+controller registers. The command returns to the prompt after the server's
+bounded scan completes.
+
 **REQ-SHELL-007.** On startup the shell prints the compact banner
 `Kestrel Microkernel v0.1.0 | RISC-V SMP | PMP Isolation`. `help` presents a
 two-column `COMANDO`/`DESCRIPCIÓN` table with a fixed 30-character command
 column, grouped into Sistema, Seguridad y Capacidades, Pruebas de Fallo, and
 Hardware. Every description starts at the same column, including
-`pmp [task_id]`. `clear` emits the ANSI clear-screen and home sequence. The
+`pmp [task_id]`. The Hardware group includes `i2c scan`. `clear` emits the ANSI clear-screen and home sequence. The
 prompt uses a subtle ANSI color; `ps` colors only the state label (`Running`
 green, `Terminated` red) and preserves the exact text labels. The shell keeps
 the last eight commands in a circular, fixed-size
@@ -156,12 +163,14 @@ Handles are local indices, not cryptographic or globally unique tokens.
 
 **REQ-CAP-002.** The M-mode boot configuration installs capabilities explicitly.
 Normal task IDs are 0 for the UART server, 1 for the shell, 2 for the fault
-task, 3 for `gpio_server`, and 4 for the demonstration worker. In normal boot,
+task, 3 for `gpio_server`, 4 for the demonstration worker, and 5 for
+`i2c_server`. In normal boot,
 the shell has `SEND|RECV` for the UART server, a `RECV`-only endpoint to task 2
 for the permission-fault demonstration, `SEND|RECV` for the singleton
 `FaultTrigger` (task 2), a separate `SEND|RECV` endpoint to task 2 for
 delegation, `SYSINFO|REBOOT`, and `SEND|RECV|GRANT` for `gpio_server` (task 3)
-plus `SEND|RECV` for the worker (task 4). The UART server has `SEND|RECV` for
+plus `SEND|RECV` for the worker (task 4) and `SEND` for `i2c_server` (task 5).
+The UART server has `SEND|RECV` for
 the shell and `IRQ_CLAIM` for its owned UART IRQ. The fault task and
 `gpio_server` have `RECV` for the shell; `gpio_server` and the worker have the
 endpoint rights needed to receive and reply to their authorized peers. Only
@@ -223,6 +232,31 @@ server code changes only GP25's output bit.
 `platform-qemu` uses the identical IPC protocol and an in-server simulated
 state, initially off, so the complete user-mode service flow is testable
 without granting GPIO MMIO.
+
+## User-space I2C bus driver
+
+**REQ-I2C-001.** Normal boot starts `i2c_server` as task 5 in U-mode with a
+dedicated private stack/data slot. On RP2350, only this task receives a
+read/write, non-executable NAPOT mapping of the aligned 4 KiB I2C0 block at
+`0x40090000`; no other task, including `kestrel-sh`, receives this MMIO
+mapping. M-mode releases I2C0 from reset and selects I2C0 on GP4 SDA and GP5
+SCL with input and internal pull-up enabled. Suitable external pull-ups are
+still required for reliable physical operation. The server configures
+Standard Mode at 100 kHz and performs bounded write-address probes, including
+a finite controller timeout for each address. An absent or wedged device
+cannot hold the server indefinitely. QEMU grants no I2C MMIO and the server
+uses a deterministic model that ACKs only `0x3C` (SSD1306 reference) and
+`0x68` (MPU-6050 reference).
+
+**REQ-I2C-002.** The server accepts requests only from the shell endpoint
+authorized by its CSpace. Fixed IPC operation `I2C_OP_PROBE` contains one
+seven-bit address in `0x08..=0x77` and returns ACK/NACK; reserved addresses
+are rejected. `I2C_OP_SCAN` probes that bounded range and returns a 16-byte
+address bitmap. Address `a` is represented by bit `a % 8` in byte `a / 8`,
+least-significant bit first. The bitmap is packed into the four native IPC
+payload words in little-endian byte order; unused bytes on RV64 are zero.
+Unknown operations, invalid addresses and unauthorized senders are rejected
+without accessing I2C hardware.
 
 ## Platform boundary
 

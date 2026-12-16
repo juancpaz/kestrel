@@ -93,7 +93,7 @@ pub fn region_snapshot(
 
 pub fn validate_mmio(region: MmioRegion) {
     assert!(
-        region == MmioRegion::UART || region == MmioRegion::GPIO,
+        region == MmioRegion::UART || region == MmioRegion::GPIO || region == MmioRegion::I2C,
         "unsupported MMIO region"
     );
     encode(region.start, region.size);

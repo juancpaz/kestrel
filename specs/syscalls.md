@@ -4,7 +4,7 @@
 An `ecall` from U-mode selects the operation in `a7`. `a0..a4` are native
 `usize` words; only inputs and outputs specified below have defined ABI
 meaning. IPC copies `a1..a4` verbatim. `ANY = usize::MAX`; in examples below
-`MAX` means `usize::MAX` on the current architecture. Task IDs are 0–4.
+`MAX` means `usize::MAX` on the current architecture. Task IDs are 0–5.
 Syscalls may be issued concurrently by tasks on either supported hart. Their
 shared task, capability, IPC and scheduling state transitions are serialized
 by the single kernel lock; the lock is released before returning to U-mode or
@@ -133,6 +133,22 @@ and receive replies. The periodic demonstration worker has a separate
 and the server replies through the worker's local sender handle. No U-mode
 client may address the server using a task ID in place of a local capability
 handle. QEMU and RP2350 implement the same message and reply protocol.
+
+## User-space I2C bus IPC
+
+**REQ-I2C-003.** I2C is a user-space service, not a syscall. Task 5,
+`i2c_server`, receives IPC from the shell only when its CSpace authorizes the
+sender capability with `SEND`. The shell holds a local `SEND` capability to
+task 5; the server holds a local `SEND|RECV` endpoint to shell task 1.
+Operation codes are fixed: `I2C_OP_PROBE = 1`, with address in `a2`, and
+`I2C_OP_SCAN = 2`, with no additional request data. Probe replies have status
+`a1 = 0` for ACK, `1` for NACK, or `INVALID` for a rejected address. Scan
+replies pack the 16-byte address bitmap into the four native payload words
+`a1..a4`, in little-endian byte order, with unused RV64 bytes zero. Bit `a % 8`
+in byte `a / 8` represents address `a`. Only addresses `0x08..=0x77` are
+probed; reserved addresses and unknown operations are rejected. QEMU's
+deterministic server model ACKs only `0x3C` and `0x68`; RP2350 uses the
+server-owned PMP MMIO mapping and bounded controller probes.
 
 ## Error values in `a0`
 

@@ -104,14 +104,15 @@ def main():
                 or b"caps [task_id]" not in output
                 or b"grant <slot> <task> <rights>" not in output
                 or b"led blink <ms>|blink off" not in output
-                or b"uptime" not in output or b"mon [segundos]" not in output):
+                or b"uptime" not in output or b"mon [segundos]" not in output
+                or b"i2c scan" not in output):
             raise RuntimeError("help output is incomplete")
         command_names = (
             b"help", b"clear", b"ps", b"ticks", b"uptime", b"mon [segundos]",
             b"sleep <ms>", b"sysinfo",
             b"caps [task_id]", b"pmp [task_id]", b"grant <slot> <task> <rights>",
             b"fault [mem|cap|spin]", b"led on|off|toggle", b"led status",
-            b"led blink <ms>|blink off", b"bootsel",
+            b"led blink <ms>|blink off", b"i2c scan", b"bootsel",
         )
         help_rows = [
             line for line in output.splitlines()
@@ -176,6 +177,15 @@ def main():
             raise RuntimeError("caps did not list the shell's occupied capabilities and rights")
         if b"SEND|RECV|GRANT" not in output:
             raise RuntimeError("caps did not show the delegable GPIO capability")
+        if not re.search(rb"3 Endpoint\\s+5\\s+SEND\\|RECV", output):
+            raise RuntimeError("shell CSpace did not expose the i2c_server IPC endpoint")
+        output = command_output(b"pmp\n")
+        if b"40090000" in output:
+            raise RuntimeError("shell PMP output exposed I2C0 MMIO")
+        output = command_output(b"i2c scan\n")
+        if (b"I2C scan" not in output or b"0x3C" not in output or b"0x68" not in output
+                or b"No I2C devices found" in output):
+            raise RuntimeError("i2c scan did not return the deterministic QEMU devices")
         output = command_output(b"caps 3\n")
         if b"Endpoint" not in output or b"TASK 3" not in output or not re.search(
                 rb"0000000000000001", output):
@@ -293,6 +303,9 @@ def main():
         output = command_output(b"sysi\t\n")
         if b"ARCH        RV64" not in output:
             raise RuntimeError("Tab did not complete the unique sysinfo command")
+        output = command_output(b"i2c\t\n")
+        if b"0x3C" not in output or b"0x68" not in output:
+            raise RuntimeError("Tab did not complete the i2c scan command")
         output = command_output(b"c\t")
         if b"Commands: help clear ps ticks" not in output:
             raise RuntimeError("Tab did not list matching command choices")

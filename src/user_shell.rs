@@ -419,6 +419,10 @@ shell_task:
     jal ra, .Lsh_starts_with
     bnez a0, .Lsh_pmp_parse
     mv a0, s0
+    la a1, .Lsh_i2c_scan_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_i2c_scan
+    mv a0, s0
     la a1, .Lsh_bootsel_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_bootsel
@@ -890,6 +894,75 @@ shell_task:
     j .Lsh_done
 .Lsh_mon_bad_usage:
     la a0, .Lsh_mon_usage_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_i2c_scan:
+    li a0, 3
+    li a1, {i2c_scan}
+    li a2, 0
+    li a3, 0
+    li a4, 0
+    li a7, {send}
+    ecall
+    bnez a0, .Lsh_i2c_error
+    li a0, 3
+    li a7, {recv}
+    ecall
+    li t0, 3
+    bne a0, t0, .Lsh_i2c_error
+.if {word_bytes} == 8
+    sd a1, 384(s2)
+    sd a2, 392(s2)
+    sd a3, 400(s2)
+    sd a4, 408(s2)
+.else
+    sw a1, 384(s2)
+    sw a2, 388(s2)
+    sw a3, 392(s2)
+    sw a4, 396(s2)
+.endif
+    la a0, .Lsh_i2c_header_text
+    jal ra, .Lsh_puts
+    li s5, 0
+    li s6, 0
+.Lsh_i2c_address_loop:
+    li t0, 128
+    bgeu s6, t0, .Lsh_i2c_scan_done
+.if {word_bytes} == 8
+    srli t0, s6, 6
+    andi t1, s6, 63
+    slli t0, t0, 3
+    add t0, t0, s2
+    addi t0, t0, 384
+    ld t2, 0(t0)
+.else
+    srli t0, s6, 5
+    andi t1, s6, 31
+    slli t0, t0, 2
+    add t0, t0, s2
+    addi t0, t0, 384
+    lw t2, 0(t0)
+.endif
+    srl t2, t2, t1
+    andi t2, t2, 1
+    beqz t2, .Lsh_i2c_address_next
+    la a0, .Lsh_i2c_address_prefix
+    jal ra, .Lsh_puts
+    mv a0, s6
+    jal ra, .Lsh_hex_byte
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    addi s5, s5, 1
+.Lsh_i2c_address_next:
+    addi s6, s6, 1
+    j .Lsh_i2c_address_loop
+.Lsh_i2c_scan_done:
+    bnez s5, .Lsh_done
+    la a0, .Lsh_i2c_empty_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_i2c_error:
+    la a0, .Lsh_i2c_error_text
     jal ra, .Lsh_puts
     j .Lsh_done
 .Lsh_sysinfo:
@@ -1818,6 +1891,28 @@ shell_task:
     REG_LOAD ra, 0, sp
     addi sp, sp, 32
     ret
+.Lsh_hex_byte:
+    addi sp, sp, -32
+    REG_STORE ra, 0, sp
+    REG_STORE s8, 1, sp
+    mv s8, a0
+    srli a0, s8, 4
+    andi a0, a0, 15
+    jal ra, .Lsh_hex_nibble
+    andi a0, s8, 15
+    jal ra, .Lsh_hex_nibble
+    REG_LOAD s8, 1, sp
+    REG_LOAD ra, 0, sp
+    addi sp, sp, 32
+    ret
+.Lsh_hex_nibble:
+    li t0, 10
+    bltu a0, t0, .Lsh_hex_nibble_decimal
+    addi a0, a0, 55
+    j .Lsh_putc
+.Lsh_hex_nibble_decimal:
+    addi a0, a0, 48
+    j .Lsh_putc
 .Lsh_puts:
     addi sp, sp, -48
     REG_STORE ra, 0, sp
@@ -1935,13 +2030,14 @@ fault_task:
 .Lsh_pmp_cmd: .asciz "pmp"
 .Lsh_pmp_prefix: .asciz "pmp "
 .Lsh_bootsel_cmd: .asciz "bootsel"
+.Lsh_i2c_scan_cmd: .asciz "i2c scan"
 .Lsh_sleep_cmd: .asciz "sleep"
 .Lsh_sleep_prefix: .asciz "sleep "
 .Lsh_help_header: .asciz "COMANDO                       DESCRIPCIÓN\r\n"
 .Lsh_help_system: .asciz "\r\n[SISTEMA]\r\nhelp                          Muestra esta ayuda\r\nclear                         Limpia la pantalla\r\nps                            Lista tareas y hart\r\nticks                         Muestra ticks monotónicos\r\nuptime                        Muestra tiempo y carga media\r\nmon [segundos]                Monitoriza carga por hart/tarea\r\nsleep <ms>                    Espera sin bloquear otras tareas\r\nsysinfo                       Muestra la plataforma\r\n"
 .Lsh_help_security: .asciz "\r\n[SEGURIDAD Y CAPACIDADES]\r\ncaps [task_id]                Inspecciona un CSpace\r\npmp [task_id]                 Inspecciona regiones PMP\r\ngrant <slot> <task> <rights>  Delega derechos atenuados\r\n"
 .Lsh_help_fault: .asciz "\r\n[PRUEBAS DE FALLO]\r\nfault [mem|cap|spin]          Demuestra aislamiento y preempción\r\n"
-.Lsh_help_hardware: .asciz "\r\n[HARDWARE]\r\nled on|off|toggle             Controla el LED\r\nled status                    Consulta el LED\r\nled blink <ms>|blink off      Parpadeo periódico\r\nbootsel                       Reinicia al cargador USB\r\n"
+.Lsh_help_hardware: .asciz "\r\n[HARDWARE]\r\nled on|off|toggle             Controla el LED\r\nled status                    Consulta el LED\r\nled blink <ms>|blink off      Parpadeo periódico\r\ni2c scan                      Busca dispositivos I2C\r\nbootsel                       Reinicia al cargador USB\r\n"
 .Lsh_help_footer: .asciz "\r\nLas flechas navegan el historial; Tab completa comandos.\r\n"
 .Lsh_led_on_text: .asciz "LED on\r\n"
 .Lsh_led_off_text: .asciz "LED off\r\n"
@@ -1981,6 +2077,10 @@ fault_task:
 .Lsh_mon_ticks_text: .asciz " ticks="
 .Lsh_mon_complete_text: .asciz "monitor complete\r\n"
 .Lsh_mon_cancel_text: .asciz "monitor stopped\r\n"
+.Lsh_i2c_header_text: .asciz "I2C scan\r\nADDRESS\r\n"
+.Lsh_i2c_address_prefix: .asciz "0x"
+.Lsh_i2c_empty_text: .asciz "No I2C devices found\r\n"
+.Lsh_i2c_error_text: .asciz "i2c scan failed\r\n"
 .Lsh_before_text: .asciz "before 0x"
 .Lsh_after_text: .asciz "after  0x"
 .Lsh_ps_header: .asciz "ID STATE HART PRIORITY(hex) TICKS(hex)\r\n"
@@ -2032,7 +2132,7 @@ fault_task:
 .Lsh_perm_rw_text: .asciz "RW-"
 .Lsh_perm_none_text: .asciz "---"
 .Lsh_bootsel_unsupported_text: .asciz "BOOTSEL unsupported on this platform\r\n"
-.Lsh_completion_text: .asciz "Commands: help clear ps ticks uptime mon sleep fault sysinfo caps pmp bootsel grant led\r\n"
+.Lsh_completion_text: .asciz "Commands: help clear ps ticks uptime mon sleep fault sysinfo caps pmp bootsel grant led i2c scan\r\n"
 .Lsh_completion_list:
     .asciz "help"
     .asciz "clear"
@@ -2048,6 +2148,7 @@ fault_task:
     .asciz "bootsel"
     .asciz "grant"
     .asciz "led"
+    .asciz "i2c scan"
     .byte 0
     .option pop
 "#,
@@ -2076,6 +2177,7 @@ fault_task:
     worker_blink = const crate::user_gpio::CMD_WORKER_BLINK,
     worker_stop = const crate::user_gpio::CMD_WORKER_STOP,
     worker_spin = const crate::user_gpio::CMD_WORKER_SPIN,
+    i2c_scan = const crate::user_i2c::I2C_OP_SCAN,
     gpio_set_high = const crate::user_gpio::CMD_GPIO_SET_HIGH,
     gpio_set_low = const crate::user_gpio::CMD_GPIO_SET_LOW,
     gpio_toggle = const crate::user_gpio::CMD_GPIO_TOGGLE,

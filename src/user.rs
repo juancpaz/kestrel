@@ -471,7 +471,7 @@ user_task_info_valid:
     li a2, 5
     li a7, {sys_task_info}
     ecall
-    li t0, -1
+    li t0, -5
     bne a0, t0, .Linfo_failure
     li a0, 3
     li a2, 5

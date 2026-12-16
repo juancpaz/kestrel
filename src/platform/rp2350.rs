@@ -16,6 +16,10 @@ const FIFO_RD: usize = SIO + 0x58;
 const RISCV_SOFTIRQ: usize = SIO + 0x1a4;
 const GPIO25_CTRL: usize = 0x4002_80cc;
 const GPIO25_PAD: usize = 0x4003_8068;
+const GPIO4_CTRL: usize = 0x4002_8020;
+const GPIO5_CTRL: usize = 0x4002_8024;
+const GPIO4_PAD: usize = 0x4003_8014;
+const GPIO5_PAD: usize = 0x4003_8018;
 const GPIO25_MASK: u32 = 1 << 25;
 const MTIME: usize = SIO + 0x1b0;
 const MTIMECMP: usize = SIO + 0x1b8;
@@ -122,9 +126,13 @@ fn write32(address: usize, value: u32) {
             | 0x4002_8004
             | 0x4002_800c
             | 0x4002_80cc
+            | 0x4002_8020
+            | 0x4002_8024
             | 0x4003_8004
             | 0x4003_8008
             | 0x4003_8068
+            | 0x4003_8014
+            | 0x4003_8018
             | 0x4006_00a0
             | 0x4001_8008
             | 0x4010_8030
@@ -174,7 +182,7 @@ impl PlatformHal for Rp2350 {
         const XOSC: usize = 0x4004_8000;
         const CLOCKS: usize = 0x4001_0000;
         const RESETS: usize = 0x4002_0000;
-        let reset_bits = (1 << 26) | (1 << 9) | (1 << 6);
+        let reset_bits = (1 << 26) | (1 << 9) | (1 << 6) | (1 << 3);
         write32(XOSC + 0x0c, 47);
         write32(XOSC, 0x00fa_baa0);
         while read32(XOSC + 4) & (1 << 31) == 0 {}
@@ -190,6 +198,10 @@ impl PlatformHal for Rp2350 {
         while read32(RESETS + 8) & reset_bits != reset_bits {}
         write32(GPIO25_PAD, 1 << 6);
         write32(GPIO25_CTRL, 5);
+        write32(GPIO4_PAD, (1 << 6) | (1 << 3));
+        write32(GPIO5_PAD, (1 << 6) | (1 << 3));
+        write32(GPIO4_CTRL, 3);
+        write32(GPIO5_CTRL, 3);
         write32(SIO + 0x18, GPIO25_MASK);
         write32(SIO + 0x24, GPIO25_MASK);
         write32(0x4002_8004, 2);

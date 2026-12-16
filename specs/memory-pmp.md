@@ -4,16 +4,18 @@
 
 **REQ-PLAT-004.** For the RP2350 port, the kernel and user image execute in SRAM. Each
 task has a 16 KiB aligned private region, selected in one NAPOT entry; the
-shared user code occupies a separate aligned 16 KiB NAPOT entry. Five private
+shared user code occupies a separate aligned 16 KiB NAPOT entry. Six private
 task regions are reserved: 12 KiB TOR regions on QEMU and 16 KiB NAPOT regions
 on RP2350. RP2350 implements eight configurable PMP
 entries with 32-byte minimum granularity and hardwired U-mode-permissive ROM,
 peripheral and SIO entries. A lower-numbered dynamically configured catch-all
 deny entry must override those defaults, except where an explicit user code,
-private RAM or UART/GPIO MMIO grant has higher priority. The full UART register
+private RAM or UART/GPIO/I2C MMIO grant has higher priority. The full UART register
 window needed by the PL011 driver is granted exclusively to the server. The
 aligned 32-byte SIO GPIO output window at `0xd0000000` is granted RW/NX only to
 `gpio_server`; its code writes only GP25's bit in the set/clear/xor aliases.
+The aligned 4 KiB `0x40090000` I2C0 block is granted RW/NX only to
+`i2c_server`. The shell receives neither GPIO nor I2C MMIO.
 `IO_BANK0` and `PADS_BANK0` are configured by M-mode platform initialization,
 not mapped to U-mode.
 
@@ -29,7 +31,7 @@ linker symbols, not fixed sizes for variable-length kernel sections.
 | 4 | `_bss_start` to `_bss_end` | `NOLOAD` zero-initialized kernel data, ending on a 4 KiB boundary. |
 | 5 | `.stack` | Two dedicated 64 KiB M-mode stacks, one per supported hart, followed by alignment to `_kernel_end`. |
 | 6 | `_user_start` to `_user_code_end` | Shared `.user.text`, exactly one aligned 16 KiB region including padding. |
-| 7 | `_user_code_end` to `_user_tasks_end` | Five consecutive private 12 KiB task data/stack regions, reserved as `NOLOAD`. `_user_end` is the end of slot 0. |
+| 7 | `_user_code_end` to `_user_tasks_end` | Six consecutive private 12 KiB task data/stack regions, reserved as `NOLOAD`. `_user_end` is the end of slot 0. |
 
 Boot clears kernel BSS; task creation clears its own entire 12 KiB region and
 initializes its stack pointer to the region's end. User code entries must be
@@ -58,7 +60,7 @@ MMIO. Other tasks' private regions and kernel memory are not accessible to
 U-mode. Addresses in `pmpaddr` are encoded with the architectural `>> 2`;
 RV64 configures these entries through `pmpcfg0`, and RV32 through `pmpcfg0`
 and `pmpcfg1`. RP2350 instead uses NAPOT entries 0, 1 and 2 for code, private RAM and one
-optional UART or GPIO MMIO grant, followed by catch-all deny in entry 3.
+optional UART, GPIO or I2C MMIO grant, followed by catch-all deny in entry 3.
 
 **REQ-SMP-003.**
 PMP CSRs are hart-local. Before either hart enters or resumes a U-mode task,
@@ -77,9 +79,17 @@ layout are independently installed and verified on that hart.
 **REQ-PMP-003.** At scheduler setup, an MMIO grant must have a power-of-two
 size, be aligned to its size, not overflow, and not overlap another task's
 grant. A task has at most one grant. QEMU requires at least eight bytes and an
-end at or below `_text_start`; RP2350 permits only the 128-byte UART0 window or
-the aligned 32-byte SIO GPIO output window. The GPIO window is exclusive to
-task 3 (`gpio_server`); no other task receives that mapping.
+end at or below `_text_start`; RP2350 permits only the 128-byte UART0 window,
+the aligned 32-byte SIO GPIO output window, or the aligned 4 KiB I2C0 window.
+The GPIO window is exclusive to task 3 (`gpio_server`), and the I2C0 window
+is exclusive to task 5 (`i2c_server`); no other task receives those mappings.
+
+**REQ-PMP-007.** The sixth private task slot belongs to `i2c_server` (task 5).
+On RP2350, only this task may receive `MmioRegion::I2C`, exactly the aligned
+4 KiB range `0x40090000..0x40091000`; `kestrel-sh` (task 1) and every other
+task receive no mapping for this range. The kernel validates the region's
+alignment, size and exclusive owner before installing the existing optional
+NAPOT MMIO entry. On QEMU the server's I2C model needs no MMIO mapping.
 On activation the kernel disables the old MMIO grant, replaces the
 private-region bounds and MMIO address, installs the new permissions, and
 checks the resulting PMP registers. Thus a grant is accessible only while its

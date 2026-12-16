@@ -787,6 +787,9 @@ fn validate_specs(specs: &[TaskSpec]) {
         }
         if let Some(region) = spec.mmio {
             crate::pmp::validate_mmio(region);
+            if region == crate::task::MmioRegion::I2C {
+                assert_eq!(index, 5, "I2C MMIO is reserved for the i2c_server task");
+            }
             for other in &specs[..index] {
                 if let Some(other) = other.mmio {
                     let end = region.start + region.size;
@@ -1506,7 +1509,9 @@ mod tests {
         scheduler.tasks[2].as_mut().unwrap().state = TaskState::Blocked;
         scheduler.tasks[3].as_mut().unwrap().priority = u8::MAX;
         scheduler.tasks[3].as_mut().unwrap().state = TaskState::Terminated;
-        scheduler.tasks[4].as_mut().unwrap().state = TaskState::Terminated;
+        for id in 4..MAX_TASKS {
+            scheduler.tasks[id].as_mut().unwrap().state = TaskState::Terminated;
+        }
         assert_eq!(scheduler.next_ready(0, 0), Some(1));
 
         scheduler.tasks[0].as_mut().unwrap().priority = u8::MAX;

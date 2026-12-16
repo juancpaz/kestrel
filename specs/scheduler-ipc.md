@@ -3,7 +3,7 @@
 ## Tasks and transitions
 
 **REQ-SCHED-001.**
-The scheduler has at most five task slots, with IDs assigned in input order
+The scheduler has at most six task slots, with IDs assigned in input order
 starting at zero. Each task has a `u8` priority, saved native-word register
 context and `mepc`, optional MMIO and IRQ ownership, and one wait reason. A
 task also carries an optional `cpu_budget_ticks: u32`, a

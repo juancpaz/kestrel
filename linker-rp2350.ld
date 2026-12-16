@@ -53,7 +53,7 @@ SECTIONS {
         _user_end = .;
         _user_shell_bss = .;
         . += 1K;
-        . += 63K;
+        . += 79K;
         _user_tasks_end = .;
     } > RAM
 }

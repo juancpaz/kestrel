@@ -146,6 +146,8 @@ mod user {
         }
     }
 }
+#[cfg(not(kani))]
+mod user_i2c;
 #[cfg(all(test, not(kani)))]
 mod user_ipc_tests;
 #[cfg(all(not(test), not(kani)))]
@@ -245,6 +247,10 @@ fn run_demo() -> ! {
         CapObject::FaultTrigger,
         CapRights::SEND.union(CapRights::RECV),
     );
+    shell_caps.slots[3] = Capability::new(
+        CapObject::TaskEndpoint(5),
+        CapRights::SEND.union(CapRights::RECV),
+    );
     shell_caps.slots[4] = Capability::new(
         CapObject::TaskEndpoint(2),
         CapRights::SEND.union(CapRights::RECV),
@@ -272,6 +278,11 @@ fn run_demo() -> ! {
     );
     worker_caps.slots[2] = Capability::new(
         CapObject::TaskEndpoint(3),
+        CapRights::SEND.union(CapRights::RECV),
+    );
+    let mut i2c_caps = CSpace::EMPTY;
+    i2c_caps.slots[1] = Capability::new(
+        CapObject::TaskEndpoint(1),
         CapRights::SEND.union(CapRights::RECV),
     );
 
@@ -319,6 +330,18 @@ fn run_demo() -> ! {
             owned_irq: None,
             cpu_budget_ticks: None,
             cspace: worker_caps,
+        },
+        task::TaskSpec {
+            entry: user_i2c::i2c_server_task as *const () as usize,
+            priority: 2,
+            mmio: if cfg!(feature = "platform-rp2350") {
+                Some(task::MmioRegion::I2C)
+            } else {
+                None
+            },
+            owned_irq: None,
+            cpu_budget_ticks: None,
+            cspace: i2c_caps,
         },
     ])
 }
@@ -852,7 +875,7 @@ mod tests {
     }
 
     #[test_case]
-    fn scheduler_supports_five_tasks() {
+    fn scheduler_supports_six_tasks() {
         let spec = crate::task::TaskSpec {
             entry: crate::user::user_check_registers as *const () as usize,
             priority: 1,
@@ -1102,6 +1125,20 @@ mod tests {
         assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
         assert_success(report.tasks[0]);
         assert_eq!(report.tasks[1].unwrap().result.unwrap().detail, 0);
+    }
+
+    #[test_case]
+    fn i2c_server_rejects_unauthorized_sender() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+        let mut sender = ipc_spec(crate::user_i2c::i2c_unauthorized_sender, 9);
+        sender.cspace = CSpace::EMPTY;
+        sender.cspace.slots[0] = Capability::new(CapObject::TaskEndpoint(1), CapRights::SEND);
+        let mut server = ipc_spec(crate::user_i2c::i2c_server_task, 1);
+        server.cspace = CSpace::EMPTY;
+        let report = crate::scheduler::run(&[sender, server]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
     }
 
     #[test_case]

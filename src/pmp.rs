@@ -171,6 +171,11 @@ pub fn validate_mmio(region: MmioRegion) {
         MmioRegion::GPIO,
         "GPIO MMIO is available only on platform-rp2350"
     );
+    assert_ne!(
+        region,
+        MmioRegion::I2C,
+        "I2C MMIO is available only on platform-rp2350"
+    );
     assert!(
         encode_napot(region, addr_of!(_text_start) as usize).is_some(),
         "invalid MMIO range"

@@ -2,7 +2,7 @@ use crate::platform::{Platform, PlatformHal};
 #[cfg(not(kani))]
 use core::ptr::{addr_of, write_bytes};
 
-pub const MAX_TASKS: usize = 5;
+pub const MAX_TASKS: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
@@ -40,6 +40,10 @@ impl MmioRegion {
     pub const GPIO: Self = Self {
         start: 0xd000_0000,
         size: 32,
+    };
+    pub const I2C: Self = Self {
+        start: 0x4009_0000,
+        size: 4096,
     };
 }
 
