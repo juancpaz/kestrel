@@ -4,7 +4,7 @@
 
 **REQ-PLAT-004.** For the RP2350 port, the kernel and user image execute in SRAM. Each
 task has a 16 KiB aligned private region, selected in one NAPOT entry; the
-shared user code occupies a separate aligned 8 KiB NAPOT entry. Five private
+shared user code occupies a separate aligned 16 KiB NAPOT entry. Five private
 task regions are reserved: 12 KiB TOR regions on QEMU and 16 KiB NAPOT regions
 on RP2350. RP2350 implements eight configurable PMP
 entries with 32-byte minimum granularity and hardwired U-mode-permissive ROM,
@@ -28,12 +28,15 @@ linker symbols, not fixed sizes for variable-length kernel sections.
 | 3 | `_data_start` to `_data_end` | Initialized kernel data, ending on a 4 KiB boundary. |
 | 4 | `_bss_start` to `_bss_end` | `NOLOAD` zero-initialized kernel data, ending on a 4 KiB boundary. |
 | 5 | `.stack` | Two dedicated 64 KiB M-mode stacks, one per supported hart, followed by alignment to `_kernel_end`. |
-| 6 | `_user_start` to `_user_code_end` | Shared `.user.text`, exactly one aligned 8 KiB region including padding. |
+| 6 | `_user_start` to `_user_code_end` | Shared `.user.text`, exactly one aligned 16 KiB region including padding. |
 | 7 | `_user_code_end` to `_user_tasks_end` | Five consecutive private 12 KiB task data/stack regions, reserved as `NOLOAD`. `_user_end` is the end of slot 0. |
 
 Boot clears kernel BSS; task creation clears its own entire 12 KiB region and
 initializes its stack pointer to the region's end. User code entries must be
-two-byte aligned and inside the shared code region.
+two-byte aligned and inside the shared code region. The shell's first 1 KiB of
+private task memory is reserved for its zero-initialized fixed input/history
+buffers; its stack grows down from the top of the same private region and must
+not overlap that reservation.
 
 ## Per-task PMP policy
 

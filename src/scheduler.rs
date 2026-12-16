@@ -532,8 +532,8 @@ pub fn sysinfo(frame: &mut TrapFrame) {
             pmp_mode: Platform::PMP_MODE,
             timer_frequency_hz: Platform::timer_freq_hz(),
             max_tasks: MAX_TASKS as u64,
-            syscall_abi_version: 3,
-            shell_protocol_version: 3,
+            syscall_abi_version: 4,
+            shell_protocol_version: 4,
             active_harts: crate::cpu::active_harts() as u64,
             max_harts: crate::cpu::MAX_HARTS as u64,
         };
@@ -558,19 +558,28 @@ pub fn cap_info(frame: &mut TrapFrame) {
             frame.registers[10] = crate::ipc::ERR_PERMISSION_DENIED;
             return;
         }
-        let slot = frame.registers[10];
+        let target_id = frame.registers[10];
+        if target_id >= MAX_TASKS {
+            frame.registers[10] = crate::ipc::INVALID;
+            return;
+        }
+        let Some(target) = state.tasks[target_id].as_ref() else {
+            frame.registers[10] = crate::ipc::NOT_FOUND;
+            return;
+        };
+        let slot = frame.registers[11];
         if slot >= crate::cap::MAX_CAPS_PER_TASK {
             frame.registers[10] = crate::ipc::INVALID;
             return;
         }
-        let snapshot = match caller.cspace.snapshot(slot) {
+        let snapshot = match target.cspace.snapshot(slot) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 frame.registers[10] = crate::ipc::capability_error(error);
                 return;
             }
         };
-        let address = frame.registers[11];
+        let address = frame.registers[12];
         if !valid_output_destination(
             caller.memory_start,
             caller.memory_end,
@@ -601,16 +610,25 @@ pub fn pmp_info(frame: &mut TrapFrame) {
             frame.registers[10] = crate::ipc::ERR_PERMISSION_DENIED;
             return;
         }
-        let index = frame.registers[10];
+        let target_id = frame.registers[10];
+        if target_id >= MAX_TASKS {
+            frame.registers[10] = crate::ipc::INVALID;
+            return;
+        }
+        let Some(target) = state.tasks[target_id].as_ref() else {
+            frame.registers[10] = crate::ipc::NOT_FOUND;
+            return;
+        };
+        let index = frame.registers[11];
         if index >= crate::pmp::MAX_PMP_REGIONS {
             frame.registers[10] = crate::ipc::INVALID;
             return;
         }
-        let Some(snapshot) = crate::pmp::region_snapshot(caller.id, caller.mmio, index) else {
+        let Some(snapshot) = crate::pmp::region_snapshot(target.id, target.mmio, index) else {
             frame.registers[10] = crate::ipc::NOT_FOUND;
             return;
         };
-        let address = frame.registers[11];
+        let address = frame.registers[12];
         if !valid_output_destination(
             caller.memory_start,
             caller.memory_end,

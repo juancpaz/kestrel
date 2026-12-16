@@ -534,7 +534,8 @@ user_diagnostics_sysinfo_bad_pointer:
     .global user_diagnostics_cap_info_bad_pointer
 user_diagnostics_cap_info_bad_pointer:
     li a0, 0
-    li a1, -1
+    li a1, 0
+    li a2, -1
     li a7, {sys_cap_info}
     ecall
     li t0, -1
@@ -544,8 +545,9 @@ user_diagnostics_cap_info_bad_pointer:
 
     .global user_diagnostics_pmp_info_bad_pointer
 user_diagnostics_pmp_info_bad_pointer:
-    li a0, 1
-    li a1, -1
+    li a0, 0
+    li a1, 1
+    li a2, -1
     li a7, {sys_pmp_info}
     ecall
     li t0, -1
@@ -562,15 +564,48 @@ user_diagnostics_unauthorized:
     bne a0, t0, .Linfo_failure
     li a0, 0
     li a1, -1
+    li a2, -1
     li a7, {sys_cap_info}
     ecall
     bne a0, t0, .Linfo_failure
     li a0, 1
     li a1, -1
+    li a2, -1
     li a7, {sys_pmp_info}
     ecall
     bne a0, t0, .Linfo_failure
     li a7, {sys_bootsel}
+    ecall
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    j .Linfo_exit
+
+    .global user_diagnostics_target_validation
+user_diagnostics_target_validation:
+    li t0, -1
+    li a0, {max_tasks}
+    li a1, 0
+    mv a2, sp
+    li a7, {sys_cap_info}
+    ecall
+    bne a0, t0, .Linfo_failure
+    li a0, {max_tasks}
+    li a1, 0
+    mv a2, sp
+    li a7, {sys_pmp_info}
+    ecall
+    bne a0, t0, .Linfo_failure
+    li t0, -5
+    li a0, 1
+    li a1, 0
+    mv a2, sp
+    li a7, {sys_cap_info}
+    ecall
+    bne a0, t0, .Linfo_failure
+    li a0, 1
+    li a1, 0
+    mv a2, sp
+    li a7, {sys_pmp_info}
     ecall
     bne a0, t0, .Linfo_failure
     li a0, 0
@@ -604,6 +639,7 @@ user_receive_timeout:
     sys_pmp_info = const SYS_PMP_INFO,
     sys_bootsel = const SYS_BOOTSEL,
     sys_recv_timeout = const SYS_RECV_TIMEOUT,
+    max_tasks = const crate::task::MAX_TASKS,
     uart_base = const crate::task::MmioRegion::UART.start,
     task_stack_offset = const crate::pmp::TASK_MEMORY_SIZE - 16,
 );
@@ -679,6 +715,8 @@ extern "C" {
     pub fn user_diagnostics_pmp_info_bad_pointer();
     #[cfg(test)]
     pub fn user_diagnostics_unauthorized();
+    #[cfg(test)]
+    pub fn user_diagnostics_target_validation();
     #[cfg(test)]
     pub fn user_receive_timeout();
 }

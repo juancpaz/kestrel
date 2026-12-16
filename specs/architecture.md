@@ -85,12 +85,34 @@ otherwise. `sysinfo` reports active and maximum harts. `ticks` and `sleep`
 use the time syscalls. Malformed or overflowing numeric arguments are
 rejected without invoking a syscall.
 
+**REQ-SHELL-007.** On startup the shell prints the compact banner
+`Kestrel Microkernel v0.1.0 | RISC-V SMP | PMP Isolation`. `help` presents a
+two-column `COMANDO`/`DESCRIPCIÓN` table grouped into Sistema, Seguridad y
+Capacidades, Pruebas de Fallo, and Hardware. `clear` emits the ANSI clear-screen
+and home sequence. The prompt uses a subtle ANSI color; `ps` colors only the
+state label (`Running` green, `Terminated` red) and preserves the exact text
+labels. The shell keeps the last eight commands in a circular, fixed-size
+history in its private zero-initialized BSS. Up/down escape sequences navigate
+history, Tab completes a unique command or lists short matches, Ctrl+C cancels
+the current line and prints a fresh prompt, and Ctrl+L clears the terminal
+while preserving the current edit buffer. Line editing remains bounded and
+uses no heap.
+
+**REQ-SHELL-008.** `caps [task_id]` and `pmp [task_id]` query the shell itself
+when no task ID is provided, or the specified populated task slot otherwise.
+They use `SYS_CAP_INFO` and `SYS_PMP_INFO`; the kernel authorizes `SYSINFO`,
+validates the target task and copies each fixed snapshot only to the caller's
+own PMP-writable memory. Output does not expose kernel pointers or internal
+CSpace storage.
+
 **REQ-SHELL-003.** `kestrel-sh` implements `led on`, `led off`, `led toggle`
 and `led status` as synchronous IPC requests to `gpio_server`. `led blink
 <ms>` accepts 50 through 5000 milliseconds and delegates periodic toggling to
 the low-priority U-mode demonstration worker. While blinking, the worker uses
 `SYS_RECV_TIMEOUT` with a 10 ms control-poll interval, sends GPIO toggles to
-`gpio_server`, and accepts stop requests without holding up shell input.
+`gpio_server` through its dedicated endpoint, and accepts stop requests
+without holding up shell input. The server authorizes the worker only for
+`Toggle`; shell commands continue to use the shell's separate endpoint.
 `led on`, `led off`, `led toggle`, and `led blink off` stop the active blink
 before applying their requested state; `led blink off` leaves the LED off.
 The shell has no direct GPIO/SIO MMIO mapping.
@@ -147,11 +169,12 @@ protocol is provided. A recipient can be denied further slots by a task
 holding `SEND` to it; granting does not alter PMP mappings
 or IRQ ownership.
 
-**REQ-SHELL-004.** `sysinfo`, `caps`, and `pmp` display only the calling
-shell's system, capability, and active PMP snapshots through the bounded
-introspection syscalls. Output uses fixed columns and does not require heap
-allocation. `bootsel` invokes the authorized reboot syscall; on QEMU it
-prints the unsupported result and returns to the prompt.
+**REQ-SHELL-004.** `sysinfo`, `caps`, and `pmp` display system, capability,
+and active PMP snapshots through the bounded introspection syscalls. `caps`
+and `pmp` default to the shell's own task and accept an explicit populated
+task ID. Output uses fixed columns and does not require heap allocation.
+`bootsel` invokes the authorized reboot syscall; on QEMU it prints the
+unsupported result and returns to the prompt.
 
 **REQ-SHELL-005.** `grant <slot> <target_task_id> <rights>` parses a source
 CSpace slot, destination task ID, and one or more `SEND`, `RECV`,

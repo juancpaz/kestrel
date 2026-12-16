@@ -24,13 +24,13 @@ SECTIONS {
         *(.data .data.* .sdata .sdata.*)
         . = ALIGN(4096);
         _data_end = .;
-        . = ALIGN(8192);
+        . = ALIGN(16384);
         _user_start = .;
         KEEP(*(.user.text))
-        . = ALIGN(8192);
+        . = ALIGN(16384);
         _user_code_end = .;
     } > RAM AT> FLASH
-    ASSERT(_user_code_end - _user_start == 8192, "user code exceeds two pages")
+    ASSERT(_user_code_end - _user_start == 16384, "user code exceeds four pages")
     _ram_image_load = LOADADDR(.ram_image);
     _ram_image_start = ADDR(.ram_image);
     _ram_image_end = ADDR(.ram_image) + SIZEOF(.ram_image);
@@ -51,7 +51,9 @@ SECTIONS {
         _user_data_start = .;
         . += 16K;
         _user_end = .;
-        . += 64K;
+        _user_shell_bss = .;
+        . += 1K;
+        . += 63K;
         _user_tasks_end = .;
     } > RAM
 }

@@ -324,7 +324,7 @@ trait Testable {
 #[cfg(all(test, not(kani)))]
 impl<T: Fn()> Testable for T {
     fn run(&self) {
-        print!("{}... ", core::any::type_name::<T>());
+        print!(".");
         self();
         println!("[ok]");
     }
@@ -386,11 +386,11 @@ mod tests {
         assert!(boundaries
             .iter()
             .all(|address| address.is_multiple_of(4096)));
-        assert!(boundaries[9].is_multiple_of(8192));
+        assert!(boundaries[9].is_multiple_of(16384));
         assert!(boundaries.windows(2).all(|pair| pair[0] <= pair[1]));
         assert_eq!(addr_of!(_user_data_start) as usize, boundaries[10]);
-        assert_eq!(boundaries[10] - boundaries[9], 8192);
-        assert_eq!(boundaries[11] - boundaries[9], 20 * 1024);
+        assert_eq!(boundaries[10] - boundaries[9], 16384);
+        assert_eq!(boundaries[11] - boundaries[9], 28 * 1024);
     }
 
     #[test_case]
@@ -932,6 +932,17 @@ mod tests {
     fn diagnostics_require_cspace_authority() {
         let mut spec = ipc_spec(crate::user::user_diagnostics_unauthorized, 1);
         spec.cspace = crate::cap::CSpace::EMPTY;
+        let report = crate::scheduler::run(&[spec]);
+        assert_success(report.tasks[0]);
+    }
+
+    #[test_case]
+    fn diagnostics_validate_cross_task_targets() {
+        let mut spec = ipc_spec(crate::user::user_diagnostics_target_validation, 1);
+        spec.cspace.slots[5] = crate::cap::Capability::new(
+            crate::cap::CapObject::SysInfo,
+            crate::cap::CapRights::SYSINFO,
+        );
         let report = crate::scheduler::run(&[spec]);
         assert_success(report.tasks[0]);
     }

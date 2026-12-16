@@ -2,7 +2,7 @@
 
 TARGET := target/riscv64gc-unknown-none-elf/debug/kestrel
 QEMU := qemu-system-riscv64
-QEMU_FLAGS := -machine virt -smp 2 -bios none -nographic -kernel $(TARGET)
+QEMU_FLAGS := -accel tcg,thread=multi -machine virt -smp 2 -bios none -nographic -kernel $(TARGET)
 
 build:
 	cargo build
@@ -14,7 +14,7 @@ debug: build
 	$(QEMU) $(QEMU_FLAGS) -S -s
 
 test: build
-	CARGO_TARGET_RISCV64GC_UNKNOWN_NONE_ELF_RUNNER="timeout 3s $(QEMU) -machine virt -smp 2 -bios none -nographic -kernel" cargo test </dev/null
+	CARGO_TARGET_RISCV64GC_UNKNOWN_NONE_ELF_RUNNER="timeout 3s $(QEMU) -accel tcg,thread=multi -machine virt -smp 2 -bios none -nographic -kernel" cargo test </dev/null
 	python3 scripts/test_shell.py
 
 check-rv32:

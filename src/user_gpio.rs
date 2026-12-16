@@ -28,9 +28,17 @@ gpio_server_task:
     li t0, -2
     beq a0, t0, .Lgpio_exit
     li t0, 1
+    beq a0, t0, .Lgpio_authorized
+    li t0, 2
     bne a0, t0, .Lgpio_fail
+.Lgpio_authorized:
     mv s0, a0
     li s3, 0
+    li t0, 2
+    bne s0, t0, .Lgpio_shell_request
+    li t0, {toggle}
+    bne a1, t0, .Lgpio_invalid_request
+.Lgpio_shell_request:
     li t0, {set_high}
     beq a1, t0, .Lgpio_high
     li t0, {set_low}
@@ -69,6 +77,9 @@ gpio_server_task:
     ecall
     bnez a0, .Lgpio_fail
     j .Lgpio_receive
+.Lgpio_invalid_request:
+    li s3, -1
+    j .Lgpio_reply
 .Lgpio_exit:
     li a0, 0
     li a7, {sys_exit}

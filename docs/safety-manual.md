@@ -26,6 +26,11 @@ all hardware faults.
   catch-all deny. The linker and PMP hardware must implement the stated layout
   and encodings. Tests exercise representative violations; Kani reasons about
   selected range and permission arithmetic, not hardware enforcement.
+  The shared U-mode code region is an aligned 16 KiB NAPOT mapping on RP2350
+  and a TOR range on QEMU. The shell's first 1 KiB of its own private task
+  region is reserved for zero-initialized fixed history/editing state; its
+  downward-growing stack must not overlap this range. `Task::new` clears the
+  entire private slot before the shell starts.
   On RP2350, only `gpio_server` receives the 32-byte SIO GPIO output window;
   M-mode configures the GP25 mux and pad. The U-mode server is trusted to write
   only the GP25 output bit because PMP cannot constrain individual register

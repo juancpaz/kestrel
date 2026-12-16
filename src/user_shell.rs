@@ -7,11 +7,17 @@ xlen_global_asm!(
     .global shell_task
 shell_task:
     addi sp, sp, -160
-    mv s0, sp
+    la s0, _user_shell_bss
     addi s2, sp, 64
     li s1, 0
     li s3, 0
     li s6, 0
+    sw zero, 576(s0)
+    sw zero, 584(s0)
+    sw zero, 592(s0)
+    sw zero, 600(s0)
+    la a0, .Lsh_banner_text
+    jal ra, .Lsh_puts
 .Lsh_prompt:
     la a0, .Lsh_prompt_text
     jal ra, .Lsh_puts
@@ -36,6 +42,29 @@ shell_task:
     j .Lsh_prompt
 .Lsh_received:
     mv t0, a2
+    lw t1, 600(s0)
+    beqz t1, .Lsh_normal_key
+    sw zero, 600(s0)
+    li t2, 1
+    bne t1, t2, .Lsh_escape_arrow
+    li t2, 91
+    bne t0, t2, .Lsh_read
+    li t1, 2
+    sw t1, 600(s0)
+    j .Lsh_read
+.Lsh_escape_arrow:
+    li t1, 65
+    beq t0, t1, .Lsh_history_up
+    li t1, 66
+    beq t0, t1, .Lsh_history_down
+    j .Lsh_read
+.Lsh_normal_key:
+    li t1, 27
+    beq t0, t1, .Lsh_escape_start
+    li t1, 3
+    beq t0, t1, .Lsh_cancel_line
+    li t1, 12
+    beq t0, t1, .Lsh_clear_preserve
     li t1, 10
     bne t0, t1, .Lsh_not_lf
     beqz s3, .Lsh_newline
@@ -48,6 +77,8 @@ shell_task:
     li s3, 1
     j .Lsh_newline
 .Lsh_not_cr:
+    li t1, 9
+    beq t0, t1, .Lsh_complete
     li t1, 8
     beq t0, t1, .Lsh_backspace
     li t1, 127
@@ -73,6 +104,228 @@ shell_task:
     la a0, .Lsh_erase
     jal ra, .Lsh_puts
     j .Lsh_read
+.Lsh_escape_start:
+    li t1, 1
+    sw t1, 600(s0)
+    j .Lsh_read
+.Lsh_cancel_line:
+    li s1, 0
+    li s6, 0
+    sw zero, 592(s0)
+    sb zero, 0(s0)
+    la a0, .Lsh_cancel_text
+    jal ra, .Lsh_puts
+    j .Lsh_prompt
+.Lsh_clear_preserve:
+    la a0, .Lsh_clear_screen_text
+    jal ra, .Lsh_puts
+    la a0, .Lsh_prompt_text
+    jal ra, .Lsh_puts
+    li t1, 0
+.Lsh_redraw_current:
+    bgeu t1, s1, .Lsh_read
+    add t2, s0, t1
+    lbu a0, 0(t2)
+    jal ra, .Lsh_putc
+    addi t1, t1, 1
+    j .Lsh_redraw_current
+.Lsh_complete:
+    jal ra, .Lsh_complete_command
+    j .Lsh_read
+.Lsh_history_save:
+    lw t0, 584(s0)
+    slli t1, t0, 6
+    addi t1, t1, 64
+    add t1, s0, t1
+    li t2, 0
+.Lsh_history_save_copy:
+    bgeu t2, s1, .Lsh_history_save_end
+    add t3, s0, t2
+    lbu t4, 0(t3)
+    sb t4, 0(t1)
+    addi t1, t1, 1
+    addi t2, t2, 1
+    j .Lsh_history_save_copy
+.Lsh_history_save_end:
+    sb zero, 0(t1)
+    addi t0, t0, 1
+    andi t0, t0, 7
+    sw t0, 584(s0)
+    lw t0, 576(s0)
+    li t1, 8
+    bgeu t0, t1, .Lsh_history_save_return
+    addi t0, t0, 1
+    sw t0, 576(s0)
+.Lsh_history_save_return:
+    sw zero, 592(s0)
+    ret
+.Lsh_history_up:
+    lw t1, 592(s0)
+    lw t2, 576(s0)
+    bgeu t1, t2, .Lsh_read
+    bnez t1, .Lsh_history_up_advance
+    addi t3, s0, 608
+    li t4, 0
+.Lsh_history_backup:
+    bgeu t4, s1, .Lsh_history_backup_end
+    add t5, s0, t4
+    lbu t6, 0(t5)
+    sb t6, 0(t3)
+    addi t3, t3, 1
+    addi t4, t4, 1
+    j .Lsh_history_backup
+.Lsh_history_backup_end:
+    sb zero, 0(t3)
+.Lsh_history_up_advance:
+    addi t1, t1, 1
+    sw t1, 592(s0)
+    j .Lsh_history_load
+.Lsh_history_down:
+    lw t1, 592(s0)
+    beqz t1, .Lsh_read
+    addi t1, t1, -1
+    sw t1, 592(s0)
+    bnez t1, .Lsh_history_load
+    addi t4, s0, 608
+    mv t5, s0
+    li t3, 0
+.Lsh_history_restore:
+    li t6, 63
+    bgeu t3, t6, .Lsh_history_restore_end
+    lbu t6, 0(t4)
+    sb t6, 0(t5)
+    beqz t6, .Lsh_history_restore_len
+    addi t4, t4, 1
+    addi t5, t5, 1
+    addi t3, t3, 1
+    j .Lsh_history_restore
+.Lsh_history_restore_len:
+    mv s1, t3
+    jal ra, .Lsh_redraw
+    j .Lsh_read
+.Lsh_history_restore_end:
+    sb zero, 0(t5)
+    mv s1, t3
+    jal ra, .Lsh_redraw
+    j .Lsh_read
+.Lsh_history_load:
+    lw t2, 584(s0)
+    sub t2, t2, t1
+    andi t2, t2, 7
+    slli t2, t2, 6
+    addi t2, t2, 64
+    add t4, s0, t2
+    mv t5, s0
+    li t3, 0
+.Lsh_history_load_copy:
+    li t6, 63
+    bgeu t3, t6, .Lsh_history_load_end
+    lbu t6, 0(t4)
+    sb t6, 0(t5)
+    beqz t6, .Lsh_history_load_len
+    addi t4, t4, 1
+    addi t5, t5, 1
+    addi t3, t3, 1
+    j .Lsh_history_load_copy
+.Lsh_history_load_len:
+    mv s1, t3
+    jal ra, .Lsh_redraw
+    j .Lsh_read
+.Lsh_history_load_end:
+    sb zero, 0(t5)
+    mv s1, t3
+    jal ra, .Lsh_redraw
+    j .Lsh_read
+.Lsh_redraw:
+    addi sp, sp, -16
+    REG_STORE ra, 0, sp
+    REG_STORE s7, 1, sp
+    la a0, .Lsh_redraw_prefix
+    jal ra, .Lsh_puts
+    la a0, .Lsh_prompt_text
+    jal ra, .Lsh_puts
+    li s7, 0
+.Lsh_redraw_loop:
+    bgeu s7, s1, .Lsh_redraw_done
+    add t0, s0, s7
+    lbu a0, 0(t0)
+    jal ra, .Lsh_putc
+    addi s7, s7, 1
+    j .Lsh_redraw_loop
+.Lsh_redraw_done:
+    REG_LOAD s7, 1, sp
+    REG_LOAD ra, 0, sp
+    addi sp, sp, 16
+    ret
+.Lsh_complete_command:
+    addi sp, sp, -32
+    REG_STORE ra, 0, sp
+    REG_STORE s7, 1, sp
+    REG_STORE s8, 2, sp
+    REG_STORE s9, 3, sp
+    la s7, .Lsh_completion_list
+    li s8, 0
+    li s9, 0
+.Lsh_complete_scan:
+    lbu t0, 0(s7)
+    beqz t0, .Lsh_complete_result
+    mv t1, s0
+    mv t2, s7
+    mv t3, s1
+.Lsh_complete_prefix:
+    beqz t3, .Lsh_complete_match
+    lbu t4, 0(t1)
+    lbu t5, 0(t2)
+    beqz t5, .Lsh_complete_next
+    bne t4, t5, .Lsh_complete_next
+    addi t1, t1, 1
+    addi t2, t2, 1
+    addi t3, t3, -1
+    j .Lsh_complete_prefix
+.Lsh_complete_match:
+    addi s8, s8, 1
+    li t0, 1
+    bne s8, t0, .Lsh_complete_next
+    mv s9, s7
+.Lsh_complete_next:
+    lbu t0, 0(s7)
+    beqz t0, .Lsh_complete_scan_done
+    addi s7, s7, 1
+    j .Lsh_complete_next
+.Lsh_complete_scan_done:
+    addi s7, s7, 1
+    j .Lsh_complete_scan
+.Lsh_complete_result:
+    beqz s8, .Lsh_complete_restore
+    li t0, 1
+    bne s8, t0, .Lsh_complete_multiple
+    add s7, s9, s1
+    add s8, s0, s1
+.Lsh_complete_append:
+    li t0, 63
+    bgeu s1, t0, .Lsh_complete_restore
+    lbu s9, 0(s7)
+    beqz s9, .Lsh_complete_restore
+    sb s9, 0(s8)
+    mv a0, s9
+    jal ra, .Lsh_putc
+    addi s7, s7, 1
+    addi s8, s8, 1
+    addi s1, s1, 1
+    j .Lsh_complete_append
+.Lsh_complete_multiple:
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    la a0, .Lsh_completion_text
+    jal ra, .Lsh_puts
+    jal ra, .Lsh_redraw
+.Lsh_complete_restore:
+    REG_LOAD s9, 3, sp
+    REG_LOAD s8, 2, sp
+    REG_LOAD s7, 1, sp
+    REG_LOAD ra, 0, sp
+    addi sp, sp, 32
+    ret
 .Lsh_newline:
     add t0, s0, s1
     sb zero, 0(t0)
@@ -80,10 +333,15 @@ shell_task:
     jal ra, .Lsh_puts
     bnez s6, .Lsh_too_long
     beqz s1, .Lsh_done
+    jal ra, .Lsh_history_save
     mv a0, s0
     la a1, .Lsh_help_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_help
+    mv a0, s0
+    la a1, .Lsh_clear_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_clear
     mv a0, s0
     la a1, .Lsh_ps_cmd
     jal ra, .Lsh_equal
@@ -137,9 +395,17 @@ shell_task:
     jal ra, .Lsh_equal
     bnez a0, .Lsh_caps
     mv a0, s0
+    la a1, .Lsh_caps_prefix
+    jal ra, .Lsh_starts_with
+    bnez a0, .Lsh_caps_parse
+    mv a0, s0
     la a1, .Lsh_pmp_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_pmp
+    mv a0, s0
+    la a1, .Lsh_pmp_prefix
+    jal ra, .Lsh_starts_with
+    bnez a0, .Lsh_pmp_parse
     mv a0, s0
     la a1, .Lsh_bootsel_cmd
     jal ra, .Lsh_equal
@@ -171,7 +437,17 @@ shell_task:
     addi t1, t1, 1
     j .Lsh_prefix
 .Lsh_help:
-    la a0, .Lsh_help_text
+    la a0, .Lsh_help_header
+    jal ra, .Lsh_puts
+    la a0, .Lsh_help_system
+    jal ra, .Lsh_puts
+    la a0, .Lsh_help_security
+    jal ra, .Lsh_puts
+    la a0, .Lsh_help_fault
+    jal ra, .Lsh_puts
+    la a0, .Lsh_help_hardware
+    jal ra, .Lsh_puts
+    la a0, .Lsh_help_footer
     jal ra, .Lsh_puts
     j .Lsh_done
 .Lsh_too_long:
@@ -180,6 +456,10 @@ shell_task:
     j .Lsh_done
 .Lsh_unknown:
     la a0, .Lsh_unknown_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_clear:
+    la a0, .Lsh_clear_screen_text
     jal ra, .Lsh_puts
     j .Lsh_done
 .Lsh_ticks:
@@ -262,18 +542,40 @@ shell_task:
     jal ra, .Lsh_puts
     j .Lsh_done
 .Lsh_caps:
+    li s5, 1
+    j .Lsh_caps_start
+.Lsh_caps_parse:
+    mv a0, s0
+    addi a0, a0, 5
+    jal ra, .Lsh_parse_decimal
+    beqz a0, .Lsh_task_invalid
+    li t0, {max_tasks}
+    bgeu a1, t0, .Lsh_task_invalid
+    lbu t0, 0(a2)
+    bnez t0, .Lsh_task_invalid
+    mv s5, a1
+.Lsh_caps_start:
     la a0, .Lsh_caps_header
+    jal ra, .Lsh_puts
+    la a0, .Lsh_task_label
+    jal ra, .Lsh_puts
+    addi a0, s5, 48
+    jal ra, .Lsh_putc
+    la a0, .Lsh_newline_text
     jal ra, .Lsh_puts
     li s4, 0
 .Lsh_caps_next:
     li t0, {max_caps}
     bgeu s4, t0, .Lsh_done
-    mv a0, s4
-    mv a1, s2
+    mv a0, s5
+    mv a1, s4
+    mv a2, s2
     li a7, {cap_info}
     ecall
     li t0, -7
     beq a0, t0, .Lsh_caps_skip
+    li t0, -5
+    beq a0, t0, .Lsh_task_missing
     bnez a0, .Lsh_fail
     addi a0, s4, 48
     jal ra, .Lsh_putc
@@ -315,14 +617,42 @@ shell_task:
     addi s4, s4, 1
     j .Lsh_caps_next
 .Lsh_pmp:
+    li s5, 1
+    j .Lsh_pmp_start
+.Lsh_pmp_parse:
+    mv a0, s0
+    addi a0, a0, 4
+    jal ra, .Lsh_parse_decimal
+    beqz a0, .Lsh_task_invalid
+    li t0, {max_tasks}
+    bgeu a1, t0, .Lsh_task_invalid
+    lbu t0, 0(a2)
+    bnez t0, .Lsh_task_invalid
+    mv s5, a1
+.Lsh_pmp_start:
+    mv a0, s5
+    mv a1, s2
+    li a2, 5
+    li a7, {task_info}
+    ecall
+    li t0, -5
+    beq a0, t0, .Lsh_task_missing
+    bnez a0, .Lsh_fail
     la a0, .Lsh_pmp_header
+    jal ra, .Lsh_puts
+    la a0, .Lsh_task_label
+    jal ra, .Lsh_puts
+    addi a0, s5, 48
+    jal ra, .Lsh_putc
+    la a0, .Lsh_newline_text
     jal ra, .Lsh_puts
     li s4, 0
 .Lsh_pmp_next:
     li t0, {max_pmp}
     bgeu s4, t0, .Lsh_done
-    mv a0, s4
-    mv a1, s2
+    mv a0, s5
+    mv a1, s4
+    mv a2, s2
     li a7, {pmp_info}
     ecall
     li t0, -5
@@ -375,6 +705,14 @@ shell_task:
 .Lsh_pmp_skip:
     addi s4, s4, 1
     j .Lsh_pmp_next
+.Lsh_task_missing:
+    la a0, .Lsh_task_missing_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_task_invalid:
+    la a0, .Lsh_task_invalid_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
 .Lsh_bootsel:
     li a7, {bootsel}
     ecall
@@ -461,8 +799,9 @@ shell_task:
 .Lsh_grant_target_scan:
     li t0, {max_caps}
     bgeu s7, t0, .Lsh_grant_target_error
-    mv a0, s7
-    mv a1, s2
+    li a0, 1
+    mv a1, s7
+    mv a2, s2
     li a7, {cap_info}
     ecall
     li t0, {invalid_cap}
@@ -1068,10 +1407,26 @@ fault_task:
     sb zero, 0(t0)
     j .Lsh_fail
 
-.Lsh_prompt_text: .asciz "kestrel> "
+.Lsh_prompt_text:
+    .byte 27
+    .ascii "[36mkestrel>"
+    .byte 27
+    .asciz "[0m "
+.Lsh_banner_text: .asciz "Kestrel Microkernel v0.1.0 | RISC-V SMP | PMP Isolation\r\n"
+.Lsh_clear_screen_text:
+    .byte 27
+    .ascii "[2J"
+    .byte 27
+    .asciz "[H"
+.Lsh_redraw_prefix:
+    .byte 13
+    .byte 27
+    .asciz "[2K"
+.Lsh_cancel_text: .asciz "^C\r\n"
 .Lsh_newline_text: .asciz "\r\n"
 .Lsh_erase: .asciz "\b \b"
 .Lsh_help_cmd: .asciz "help"
+.Lsh_clear_cmd: .asciz "clear"
 .Lsh_ps_cmd: .asciz "ps"
 .Lsh_ticks_cmd: .asciz "ticks"
 .Lsh_fault_cmd: .asciz "fault"
@@ -1088,11 +1443,18 @@ fault_task:
 .Lsh_grant_prefix: .asciz "grant "
 .Lsh_sysinfo_cmd: .asciz "sysinfo"
 .Lsh_caps_cmd: .asciz "caps"
+.Lsh_caps_prefix: .asciz "caps "
 .Lsh_pmp_cmd: .asciz "pmp"
+.Lsh_pmp_prefix: .asciz "pmp "
 .Lsh_bootsel_cmd: .asciz "bootsel"
 .Lsh_sleep_cmd: .asciz "sleep"
 .Lsh_sleep_prefix: .asciz "sleep "
-.Lsh_help_text: .asciz "help ps ticks sleep <ms> fault [mem|cap|spin] sysinfo caps pmp bootsel grant <slot> <target_task_id> <rights> led on|off|toggle|status|blink <ms>|blink off\r\n"
+.Lsh_help_header: .asciz "COMANDO                 DESCRIPCIÓN\r\n"
+.Lsh_help_system: .asciz "\r\n[SISTEMA]\r\nhelp                    Muestra esta ayuda\r\nclear                   Limpia la pantalla\r\nps                      Lista tareas y hart\r\nticks                   Muestra ticks monotónicos\r\nsleep <ms>              Espera sin bloquear otras tareas\r\nsysinfo                 Muestra la plataforma\r\n"
+.Lsh_help_security: .asciz "\r\n[SEGURIDAD Y CAPACIDADES]\r\ncaps [task_id]          Inspecciona un CSpace\r\npmp [task_id]            Inspecciona regiones PMP\r\ngrant <slot> <task> <rights>  Delega derechos atenuados\r\n"
+.Lsh_help_fault: .asciz "\r\n[PRUEBAS DE FALLO]\r\nfault [mem|cap|spin]    Demuestra aislamiento y preempción\r\n"
+.Lsh_help_hardware: .asciz "\r\n[HARDWARE]\r\nled on|off|toggle       Controla el LED\r\nled status              Consulta el LED\r\nled blink <ms>|blink off Parpadeo periódico\r\nbootsel                 Reinicia al cargador USB\r\n"
+.Lsh_help_footer: .asciz "\r\nLas flechas navegan el historial; Tab completa comandos.\r\n"
 .Lsh_led_on_text: .asciz "LED on\r\n"
 .Lsh_led_off_text: .asciz "LED off\r\n"
 .Lsh_led_blink_started_text: .asciz "LED blink started\r\n"
@@ -1100,6 +1462,8 @@ fault_task:
 .Lsh_long_text: .asciz "line too long\r\n"
 .Lsh_unknown_text: .asciz "unknown command\r\n"
 .Lsh_bad_sleep_text: .asciz "invalid sleep duration\r\n"
+.Lsh_task_invalid_text: .asciz "invalid task id\r\n"
+.Lsh_task_missing_text: .asciz "task slot not found\r\n"
 .Lsh_fault_cap_denied_text: .asciz "fault cap: ERR_PERMISSION_DENIED\r\n"
 .Lsh_fault_cap_unexpected_text: .asciz "fault cap: expected permission denial\r\n"
 .Lsh_fault_spin_text: .asciz "fault spin started\r\n"
@@ -1118,9 +1482,17 @@ fault_task:
 .Lsh_after_text: .asciz "after  0x"
 .Lsh_ps_header: .asciz "ID STATE HART PRIORITY(hex) TICKS(hex)\r\n"
 .Lsh_ready: .asciz "Ready"
-.Lsh_running: .asciz "Running"
+.Lsh_running:
+    .byte 27
+    .ascii "[32mRunning"
+    .byte 27
+    .asciz "[0m"
 .Lsh_blocked: .asciz "Blocked"
-.Lsh_terminated: .asciz "Terminated"
+.Lsh_terminated:
+    .byte 27
+    .ascii "[31mTerminated"
+    .byte 27
+    .asciz "[0m"
 .Lsh_fault_text: .asciz "fault task Terminated\r\n"
 .Lsh_sysinfo_header: .asciz "FIELD       VALUE\r\n"
 .Lsh_arch_label: .asciz "ARCH        "
@@ -1140,6 +1512,7 @@ fault_task:
 .Lsh_napot_text: .asciz "NAPOT"
 .Lsh_napot32_text: .asciz "NAPOT-32B"
 .Lsh_caps_header: .asciz "SLOT OBJECT      TARGET           RIGHTS\r\n"
+.Lsh_task_label: .asciz "TASK "
 .Lsh_column_space: .asciz " "
 .Lsh_cap_endpoint_text: .asciz "Endpoint    "
 .Lsh_cap_irq_text: .asciz "IRQ         "
@@ -1156,6 +1529,21 @@ fault_task:
 .Lsh_perm_rw_text: .asciz "RW-"
 .Lsh_perm_none_text: .asciz "---"
 .Lsh_bootsel_unsupported_text: .asciz "BOOTSEL unsupported on this platform\r\n"
+.Lsh_completion_text: .asciz "Commands: help clear ps ticks sleep fault sysinfo caps pmp bootsel grant led\r\n"
+.Lsh_completion_list:
+    .asciz "help"
+    .asciz "clear"
+    .asciz "ps"
+    .asciz "ticks"
+    .asciz "sleep"
+    .asciz "fault"
+    .asciz "sysinfo"
+    .asciz "caps"
+    .asciz "pmp"
+    .asciz "bootsel"
+    .asciz "grant"
+    .asciz "led"
+    .byte 0
     .option pop
 "#,
     send = const crate::user::SYS_SEND,

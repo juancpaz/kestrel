@@ -26,8 +26,8 @@ accounting state and are not substituted for that ABI value.
 | 11 | `SYS_TASK_INFO` | `a0`: task slot; `a1`: writable output address; `a2`: SysInfo capability | Requires `SYSINFO` and copies the fixed `TaskSnapshot` described below, including the owning hart or `MAX` when the task is not running. |
 | 12 | `SYS_CAP_GRANT` | `a0`: source capability; `a1`: destination endpoint capability; `a2`: requested rights mask | Requires `GRANT` on the source and `SEND` on the destination endpoint. Copies the source object with `requested & source` rights into the first free destination slot and returns its local handle. Returns `PEER_GONE` for a terminated destination, `CAP_SPACE_FULL` if no slot is free. |
 | 13 | `SYS_SYSINFO` | `a0`: writable output address | Requires a `SysInfo` capability with `SYSINFO` in the caller's CSpace. Copies the fixed `SystemInfo`; an invalid output range returns `INVALID` without writing. |
-| 14 | `SYS_CAP_INFO` | `a0`: caller CSpace slot; `a1`: writable output address | Requires `SYSINFO`. Copies the fixed `CapSnapshot` for an occupied slot; an out-of-range slot returns `INVALID`, an empty slot returns `ERR_INVALID_CAP`, and an invalid output range returns `INVALID` without writing. |
-| 15 | `SYS_PMP_INFO` | `a0`: caller PMP entry index; `a1`: writable output address | Requires `SYSINFO`. Copies the fixed `PmpRegionSnapshot` for an active entry configured for the caller; an out-of-range index returns `INVALID`, an inactive entry returns `NOT_FOUND`, and an invalid output range returns `INVALID` without writing. |
+| 14 | `SYS_CAP_INFO` | `a0`: target task ID; `a1`: target CSpace slot; `a2`: writable output address | Requires `SYSINFO`. Copies the fixed `CapSnapshot` for an occupied slot in any populated task slot; an invalid task ID or CSpace slot returns `INVALID`, an unpopulated task returns `NOT_FOUND`, an empty capability slot returns `ERR_INVALID_CAP`, and an invalid output range returns `INVALID` without writing. |
+| 15 | `SYS_PMP_INFO` | `a0`: target task ID; `a1`: target PMP entry index; `a2`: writable output address | Requires `SYSINFO`. Copies the fixed `PmpRegionSnapshot` for an active entry configured for the target task; an invalid task ID or entry index returns `INVALID`, an unpopulated task or inactive entry returns `NOT_FOUND`, and an invalid output range returns `INVALID` without writing. |
 | 16 | `SYS_BOOTSEL` | None | Requires a capability with `REBOOT` or `SYSINFO`. RP2350 safely enters the ROM USB bootloader and does not return; QEMU returns `ERR_UNSUPPORTED` without panicking. |
 | 17 | `SYS_RECV_TIMEOUT` | `a0`: sender capability or `ANY`; `a1`: timeout in milliseconds | Like `SYS_RECV`, returns a caller-local sender handle and payload in `a0..a4`. If no message arrives before the deadline, returns `TIMED_OUT` in `a0`; zero milliseconds polls without blocking. |
 
@@ -59,33 +59,46 @@ The output range must fit wholly within the caller's private writable RAM.
 `SystemInfo` is `#[repr(C)]` with nine consecutive `u64` fields in this
 order: `architecture` (32 or 64), `platform` (1 QEMU, 2 RP2350), `pmp_mode`
 (1 TOR, 2 NAPOT with 32-byte minimum granularity), `timer_frequency_hz`,
-`max_tasks`, `syscall_abi_version`, and `shell_protocol_version`. Both
-protocol versions are 3. The final fields are `active_harts` (the number of
+`max_tasks`, `syscall_abi_version`, and `shell_protocol_version`. The syscall
+ABI version and shell protocol version are both 4. The final fields are
+`active_harts` (the number of
 initialized `PerCpu` records registered with the scheduler) and `max_harts`
 (`MAX_HARTS`, currently 2). The copy may be unaligned and contains no pointers.
 The structure remains a fixed-size ABI record; callers must use the reported
 ABI version when interpreting its layout.
 
-**REQ-SYS-006.** `SYS_CAP_INFO` requires a `SysInfo` object carrying
-`SYSINFO` in the caller's CSpace before inspecting the requested slot or
-destination. A slot in `0..MAX_CAPS_PER_TASK` that contains `Empty` returns
-`ERR_INVALID_CAP`; an index outside that range returns `INVALID`.
-`CapSnapshot` is `#[repr(C)]` with four consecutive `u64` fields:
-`slot`, `object_kind`, `target_id`, and `rights_mask`. Object kinds are 1
-(`TaskEndpoint`), 2 (`Irq`), 3 (`SysInfo`), and 4 (`FaultTrigger`). The
+**REQ-SYS-006.** `CapSnapshot` is `#[repr(C)]` with four consecutive `u64`
+fields: `slot`, `object_kind`, `target_id`, and `rights_mask`. Object kinds are
+1 (`TaskEndpoint`), 2 (`Irq`), 3 (`SysInfo`), and 4 (`FaultTrigger`). The
 target is the endpoint task ID, IRQ number, or fixed fault-task ID as
 applicable; it is zero for `SysInfo`. Rights bits are `SEND=1`, `RECV=2`,
 `IRQ_CLAIM=4`, `SYSINFO=8`, `GRANT=16`, and `REBOOT=32`. Snapshots expose no
 kernel addresses or mutable CSpace storage.
 
-**REQ-SYS-007.** `SYS_PMP_INFO` requires `SYSINFO` before inspecting the
-requested entry or destination. The index range is `0..MAX_PMP_REGIONS`,
+**REQ-SYS-010.** `SYS_CAP_INFO` requires a `SysInfo` object carrying
+`SYSINFO` in the caller's CSpace before inspecting the target, slot or
+destination. The target must be in `0..MAX_TASKS` and refer to a populated
+task slot; unpopulated slots return `NOT_FOUND`. Terminated tasks remain
+populated and may be inspected. A CSpace slot in `0..MAX_CAPS_PER_TASK` that
+contains `Empty` returns `ERR_INVALID_CAP`; an index outside that range or a
+target ID outside `0..MAX_TASKS` returns `INVALID`. The fixed snapshot is
+copied only to the caller's PMP-writable private memory.
+
+**REQ-SYS-007.** `PmpRegionSnapshot` is `#[repr(C)]` with five consecutive
+`u64` fields: `index`, `base_addr`, `size_bytes`, `mode`, and `permissions`.
+Mode values are 1 (TOR) and 2 (NAPOT). Permission bits are read=1, write=2
+and execute=4. Only configured user regions are reported; PMP register
+encodings and kernel addresses are not.
+
+**REQ-SYS-011.** `SYS_PMP_INFO` requires `SYSINFO` before inspecting the
+target, requested entry or destination. The target must be in
+`0..MAX_TASKS` and refer to a populated task slot; unpopulated slots return
+`NOT_FOUND`, while terminated but populated tasks remain inspectable. The
+index range is `0..MAX_PMP_REGIONS`,
 where the platform's bound is in [the PMP contract](memory-pmp.md#pmp-introspection).
-Inactive entries return `NOT_FOUND`. `PmpRegionSnapshot` is `#[repr(C)]`
-with five consecutive `u64` fields: `index`, `base_addr`, `size_bytes`,
-`mode`, and `permissions`. Mode values are 1 (TOR) and 2 (NAPOT).
-Permission bits are read=1, write=2 and execute=4. Only configured user
-regions are reported; PMP register encodings and kernel addresses are not.
+An out-of-range target or entry returns `INVALID`; inactive entries return
+`NOT_FOUND`. The fixed snapshot is copied only to the caller's PMP-writable
+private memory.
 
 **REQ-SYS-008.** `SYS_BOOTSEL` is authorized by any caller CSpace capability
 whose rights include `REBOOT` or `SYSINFO`, regardless of object kind.
@@ -107,9 +120,11 @@ remains available.
 
 The initial shell CSpace explicitly contains a `SEND|RECV` endpoint capability
 to `gpio_server`, and the server's CSpace authorizes the shell to send requests
-and receive replies. No U-mode client may address the server using a task ID
-in place of a local capability handle. QEMU and RP2350 implement the same
-message and reply protocol.
+and receive replies. The periodic demonstration worker has a separate
+`SEND|RECV` endpoint at the server; it may request only `Toggle` operations,
+and the server replies through the worker's local sender handle. No U-mode
+client may address the server using a task ID in place of a local capability
+handle. QEMU and RP2350 implement the same message and reply protocol.
 
 ## Error values in `a0`
 
@@ -118,9 +133,9 @@ message and reply protocol.
 |---|---|---|
 | `MAX` | `INVALID` | Endpoint names self or an absent task; IRQ is not owned or in flight; invalid sleep duration, introspection index, or output range. |
 | `MAX - 1` | `PEER_GONE` | A specified peer is terminated, or a blocked IPC wait is woken due to peer termination; ordinary receive with `ANY` has no live authorized peer. |
-| `MAX - 2` | `UNAVAILABLE` | A syscall numbered 4–8 or 10–16 is invoked outside an active scheduler. |
+| `MAX - 2` | `UNAVAILABLE` | A syscall numbered 4–8 or 10–17 is invoked outside an active scheduler. |
 | `MAX - 3` | `CAP_SPACE_FULL` | A capability grant has no free destination slot. |
-| `MAX - 4` | `NOT_FOUND` | `SYS_TASK_INFO` names an unoccupied slot or `SYS_PMP_INFO` names an inactive entry. |
+| `MAX - 4` | `NOT_FOUND` | `SYS_TASK_INFO`, `SYS_CAP_INFO`, or `SYS_PMP_INFO` names an unpopulated task slot; `SYS_PMP_INFO` names an inactive entry. |
 | `MAX - 5` | `ERR_PERMISSION_DENIED` | A valid capability lacks a required right. |
 | `MAX - 6` | `ERR_INVALID_CAP` | The handle is out of range, empty, or references the wrong object type; `SYS_CAP_INFO` names an empty slot. |
 | `MAX - 7` | `ERR_UNSUPPORTED` | The selected platform does not implement the requested operation. |
