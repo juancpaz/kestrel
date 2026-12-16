@@ -183,6 +183,22 @@ def kani_caveats(output, version):
             }):
                 raise RuntimeError("unrecognized Kani unsupported constructs")
             caveats.extend(["caller_location", "foreign function"])
+        elif line.strip() == (
+                "warning: Kani currently does not support concurrency. "
+                "The following constructs will be treated as sequential operations:"):
+            items = []
+            pos = index + 1
+            while pos < len(lines) and re.match(r"^\s+- ", lines[pos]):
+                items.append(lines[pos].strip())
+                pos += 1
+            names = {
+                re.fullmatch(r"- (atomic_[a-z]+) \([1-9][0-9]*\)", item).group(1)
+                for item in items
+                if re.fullmatch(r"- (atomic_[a-z]+) \([1-9][0-9]*\)", item)
+            }
+            if names != {"atomic_load", "atomic_xadd", "atomic_cxchg"} or len(items) != len(names):
+                raise RuntimeError("unrecognized Kani atomic-concurrency diagnostic")
+            caveats.append("atomic concurrency")
         else:
             raise RuntimeError(f"unrecognized Kani warning: {line.strip()}")
     if len(caveats) != len(set(caveats)):
@@ -232,11 +248,17 @@ def verify_kani_warnings(verification, diagnostics, version):
 def main():
     LOGS.mkdir(parents=True, exist_ok=True)
     REPORT.unlink(missing_ok=True)
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    shell_test = (ROOT / "scripts" / "test_shell.py").read_text(encoding="utf-8")
+    if "-smp 2" not in makefile or '"-smp", "2"' not in shell_test:
+        raise RuntimeError("QEMU test commands must use the dual-hart machine configuration")
     before = source_digest()
     sloc, blocks = source_metrics()
     run("fmt", ["cargo", "fmt", "--check"])
     run("lint", ["make", "lint"])
     test_output = run("test", ["make", "test"])
+    if "Dual-hart QEMU shell integration passed" not in test_output:
+        raise RuntimeError("QEMU shell integration did not confirm both harts scheduled tasks")
     match = re.search(r"Running (\d+) tests", test_output)
     passed = len(re.findall(r"\[ok\]", test_output))
     if not match or int(match.group(1)) != passed or not passed:
@@ -282,6 +304,7 @@ def main():
         "register_tool": "Kani 0.68.0 injects `register_tool` and forces the unstable-feature warning.",
         "caller_location": "Kani reports unsupported `caller_location` in `core/src/panic/location.rs`.",
         "foreign function": "Kani reports unsupported `rust_begin_unwind` in `core/src/panicking.rs`.",
+        "atomic concurrency": "Kani 0.68.0 treats atomic operations sequentially and does not model concurrent hart interleavings.",
     }
     caveats = [name for name in descriptions
                if any(name in observed for observed in phase_caveats.values())]

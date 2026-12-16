@@ -9,15 +9,56 @@ the [system-call ABI](syscalls.md) for the corresponding contracts.
 **REQ-ARCH-001.**
 Kestrel is a bare-metal `#![no_std]`, `#![no_main]` microkernel with no external
 crate dependencies or heap allocator. Kernel state, task slots, contexts, stacks,
-and buffers use statically reserved or stack storage. Only hart 0 runs the
-kernel; other harts park in `wfi`.
+and buffers use statically reserved or stack storage. `MAX_HARTS` is 2. Hart IDs
+0 and 1 are supported and each has a statically allocated `PerCpu` record with
+its current task index, a dedicated M-mode exception stack, and independent
+tick/preemption counters. Unsupported hart IDs park in `wfi`.
 
 The kernel executes in M-mode and owns traps, scheduling, PMP, the timer, the
 PLIC, and diagnostic output. Tasks execute in U-mode, use `ecall` for kernel
 services, and receive only the memory and optional MMIO grant configured for
 them. User code is linked into the image; there is no process loader or
-user-facing task-creation syscall. Trap entry saves the general registers on a
+user-facing task-creation syscall. Trap entry uses the calling hart's dedicated
 trusted kernel stack and restores the selected user context before `mret`.
+Shared task/scheduler state is serialized by the `KernelLock` ticket spinlock
+with RAII `SpinLockGuard`. Lock acquisition order is singular: there is one
+kernel lock, nested acquisition is prohibited, and no guard may be held across
+U-mode entry, `WFI`, or a context switch.
+
+**REQ-SMP-001.**
+`PerCpu` is indexed by `mhartid` in `0..MAX_HARTS`. Its `current_task` and
+per-hart counters are local to the hart. A task may be selected only if it is
+`Ready`; the transition to `Running` and assignment to a hart are atomic under
+`KernelLock`. A task in `Running` state is owned by exactly one hart and can
+never be assigned simultaneously to hart 0 and hart 1. Each hart has an
+independent idle context and may idle while the other hart continues scheduling.
+
+**REQ-SMP-002.**
+On `platform-qemu`, hart 0 initializes shared kernel state before releasing hart
+1 through the CLINT `MSIP` register. Hart 1 enters `_start_secondary` in M-mode,
+establishes its own stack and `gp`, clears and acknowledges its software
+interrupt, initializes its trap stack and PMP CSRs, then joins scheduling.
+Hart 0 and hart 1 each program their own PMP context before returning to U-mode.
+Only the QEMU `virt` platform promises this secondary-hart startup protocol;
+other platforms may keep hart 1 parked until they provide a documented bring-up
+implementation.
+
+**REQ-SMP-004.**
+When a hart returns from U-mode to its idle scheduler loop and later selects a
+task, it restores the task's complete saved context: `mepc` and all integer
+registers, including its user stack pointer. This is equivalent to restoring a
+task directly from a trap frame and permits a blocked or preempted task to
+resume on either hart without restarting its entry point or losing register
+state. Newly created tasks start with zeroed registers except for their
+validated user stack pointer.
+
+**REQ-SMP-005.**
+`KernelLock` is a no-heap ticket spinlock implemented with atomics and guarded
+by `SpinLockGuard` RAII. Lock acquisition order is singular: nested acquisition
+is prohibited, and no guard is held while entering U-mode, waiting, or returning
+through a context switch. The serving-ticket release uses Release ordering and
+acquisition observes it with Acquire ordering; `try_lock` succeeds only when
+there are no queued owners.
 
 The normal boot starts the IRQ-owning UART server, an interactive shell, a
 fault demonstration task and `gpio_server` in U-mode. The shell has
@@ -148,8 +189,9 @@ the static `PlatformHal` interface:
 | `irq_init`, `irq_enable`, `irq_claim`, `irq_complete` | Initialize and control external interrupt sources, claim an optional source, and complete it. |
 | `shutdown_ok`, `shutdown_fail(NonZeroU8)` | Terminate successfully or with a nonzero failure code; neither returns. |
 
-QEMU `virt` uses a 10 MHz CLINT, PLIC machine context for hart 0, NS16550A
-UART at `0x10000000` on IRQ 10, and the `sifive_test` shutdown device. The
+QEMU `virt` uses a 10 MHz CLINT, per-hart machine timer/software-interrupt
+registers and PLIC machine contexts, NS16550A UART at `0x10000000` on IRQ 10,
+and the `sifive_test` shutdown device. The
 platform implementation contains the device addresses and device operations.
 The board-specific linker, PMP and user UART implementations are selected with
 the platform. A different board requires compatible architecture, memory

@@ -17,7 +17,8 @@ PROMPT = b"kestrel> "
 
 def main():
     command = [
-        "timeout", "3s", "qemu-system-riscv64", "-machine", "virt", "-bios", "none",
+        "timeout", "3s", "qemu-system-riscv64", "-machine", "virt", "-smp", "2",
+        "-bios", "none",
         "-nographic", "-kernel", "target/riscv64gc-unknown-none-elf/debug/kestrel",
     ]
     process = subprocess.Popen(
@@ -50,7 +51,10 @@ def main():
         return wait_prompt()
 
     try:
-        wait_prompt()
+        boot_output = wait_prompt()
+        if (b"SMP hart 0 running task" not in boot_output
+                or b"SMP hart 1 running task" not in boot_output):
+            raise RuntimeError("both harts did not start scheduling user tasks")
         output = command_output(b"help\n")
         help_text = (
             b"help ps ticks sleep <ms> fault sysinfo caps pmp bootsel "
@@ -123,7 +127,7 @@ def main():
         output = command_output(b"fault\n")
         if b"fault task Terminated" not in output:
             raise RuntimeError("repeated fault command did not remain responsive")
-        print("Interactive UART shell integration passed")
+        print("Dual-hart QEMU shell integration passed")
     except (BrokenPipeError, OSError, RuntimeError) as error:
         print(f"shell integration: {error}", file=sys.stderr)
         print(transcript.decode("utf-8", errors="replace"), file=sys.stderr)

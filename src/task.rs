@@ -43,6 +43,7 @@ impl MmioRegion {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
 pub struct Context {
     pub registers: [usize; 32],
     pub mepc: usize,
@@ -70,6 +71,7 @@ pub struct TaskSnapshot {
 pub struct Task {
     pub id: usize,
     pub state: TaskState,
+    pub running_hart: Option<usize>,
     pub priority: u8,
     pub context: Context,
     pub memory_start: usize,
@@ -135,6 +137,7 @@ impl Task {
         Self {
             id,
             state: TaskState::Ready,
+            running_hart: None,
             priority: spec.priority,
             context,
             memory_start,

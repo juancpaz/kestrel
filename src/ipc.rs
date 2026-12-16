@@ -318,6 +318,7 @@ pub fn peer_terminated(tasks: &mut [Option<Task>; MAX_TASKS], exited: usize) {
             Task {
                 id,
                 state,
+                running_hart: None,
                 priority: 0,
                 context: crate::task::Context {
                     registers: [0; 32],

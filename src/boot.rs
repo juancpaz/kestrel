@@ -47,13 +47,16 @@ global_asm!(
     .global _start
 _start:
     csrr a0, mhartid
-    bnez a0, 3f
+    li t0, 2
+    bgeu a0, t0, .Lboot_park
+    bnez a0, .Lsecondary_wait
 
     .option push
     .option norelax
     la gp, __global_pointer$
     .option pop
     la sp, _stack_top
+    mv a1, sp
     la t0, _bss_start
     la t1, _bss_end
 1:
@@ -63,8 +66,40 @@ _start:
     j 1b
 2:
     call kmain
+    j .Lboot_park
+
+.Lsecondary_wait:
+    li t0, 0x02000004
+    li t2, 8
+    csrs mie, t2
 3:
+    lw t1, 0(t0)
+    bnez t1, 4f
     wfi
     j 3b
+4:
+    sw zero, 0(t0)
+    fence iorw, iorw
+    j _start_secondary
+
+    .global _start_secondary
+_start_secondary:
+    csrr a0, mhartid
+    li t0, 1
+    bne a0, t0, .Lboot_park
+    .option push
+    .option norelax
+    la gp, __global_pointer$
+    .option pop
+    la sp, _stack_top
+    li t0, 65536
+    mul t1, a0, t0
+    sub sp, sp, t1
+    mv a1, sp
+    call ksecondary_main
+
+.Lboot_park:
+    wfi
+    j .Lboot_park
 "#
 );

@@ -41,7 +41,8 @@ SECTIONS {
         _bss_end = .;
     } > RAM
     .stack (NOLOAD) : {
-        . += 64K;
+        _stack_bottom = .;
+        . += 128K;
         _stack_top = .;
     } > RAM
     .user.data ALIGN(16384) (NOLOAD) : {

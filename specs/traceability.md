@@ -9,9 +9,11 @@ Unlisted coverage is a gap, not evidence of failure or certification.
 QEMU tests are the named `#[test_case]` functions in `src/main.rs` (`tests`)
 or `src/scheduler.rs` (`scheduler::tests`), plus the interactive UART test in
 `scripts/test_shell.py`, executed by `make test` on RV64.
-Kani harnesses are `#[kani::proof]` functions executed by `make verify` on the
-host model with mocked hardware. Kani uses bounded model checking; its checks
-apply only to the harness inputs, assumptions, loop bounds and modeled code.
+Kani harnesses are `#[kani::proof]` functions executed by `make kani` (an alias
+for `make verify`) on the host model with mocked hardware. Kani uses bounded
+model checking; its checks apply only to the harness inputs, assumptions, loop
+bounds and modeled code. Kani currently treats atomics sequentially and does
+not model concurrent hart interleavings.
 Neither Kani nor QEMU establishes behavior on all physical implementations.
 
 | Requirement | Implementation | QEMU test evidence | Kani evidence and limitations |
@@ -24,6 +26,11 @@ Neither Kani nor QEMU establishes behavior on all physical implementations.
 | [REQ-DRV-002](architecture.md#user-space-gpio-driver) | `user_gpio::gpio_server_task`, `user_shell::shell_task` | `scripts/test_shell.py` checks QEMU command/state flow. | None for user assembly. |
 | [REQ-DRV-003](syscalls.md#user-space-gpio-ipc) | `ipc::{send, receive}`, `user_gpio::gpio_server_task`, `user_shell::shell_task` | `tests::gpio_server_rejects_unauthorized_sender`, `tests::user_gpio_mmio_is_denied_without_grant`, `scripts/test_shell.py` | None for server assembly or hardware MMIO. |
 | [REQ-ARCH-001](architecture.md#execution-and-privilege) | `boot::_start`, `trap::trap_vector`, `user::run_context`, `kmain` | `tests::boot_hart_id_is_zero`, `tests::user_registers_and_trap_stack_are_isolated` | None for privilege transitions or assembly. |
+| [REQ-SMP-001](architecture.md#execution-and-privilege) | `cpu::PerCpu`, `sync::KernelLock`, `scheduler::Scheduler::{next_ready,switch}` | `scripts/test_shell.py` checks both-hart startup and continued shell service | `scheduler::verification::task_running_on_at_most_one_hart` checks bounded ownership state only; no proof of hardware concurrency. |
+| [REQ-SMP-002](architecture.md#execution-and-privilege) | `boot::_start_secondary`, `platform::qemu_virt::QemuVirt::start_secondary`, `trap::init_hart`, `pmp::activate` | QEMU `-smp 2` startup and both-hart scheduling integration tests | None for boot assembly, CLINT, PMP CSRs or QEMU device behavior. |
+| [REQ-SMP-004](architecture.md#execution-and-privilege) | `task::Context`, `user::run_saved_context`, `scheduler::run_hart` | `scripts/test_shell.py` exercises repeated IPC waits and resumed commands after hart idle | None for assembly register restoration or hardware concurrency. |
+| [REQ-SMP-005](architecture.md#execution-and-privilege) | `sync::SpinLock`, `sync::SpinLockGuard`, `scheduler::with_state` | `make test` exercises the lock in QEMU; SMP shell test exercises shared scheduler operations | `sync::verification::lock_and_try_lock_preserve_exclusive_mutation_and_release_order` checks bounded sequential operations only; Kani does not model concurrent atomic interleavings. |
+| [REQ-SMP-003](memory-pmp.md#per-task-pmp-policy) | `pmp::activate`, `scheduler::Scheduler::switch` | QEMU tests verify each hart's active task isolation and fault containment | None for physical PMP enforcement; Kani covers ownership state only. |
 | [REQ-ARCH-002](architecture.md#platform-boundary) | `platform::qemu_virt::QemuVirt`, `platform::rp2350::Rp2350` implementations of `PlatformHal` | `tests::clint_time_advances`, `tests::uart_server_writes_from_user_mode` on QEMU; RP2350 build only. | None; device models are substituted. |
 | [REQ-ARCH-003](architecture.md#native-word-width) | `arch::xlen_global_asm`, `platform::qemu_virt::read_counter`, `QemuVirt::timer_set_next_ticks` | `tests::user_registers_and_trap_stack_are_isolated` on RV64; RV32 is build-checked only. | None for assembly or RV32. |
 | [REQ-PMP-001](memory-pmp.md#linked-layout) | `src/linker.ld`, `pmp::task_range`, `task::Task::new` | `tests::memory_boundaries_are_page_aligned`, `tests::scheduler_isolates_task_stacks` | `pmp::verification::approved_user_regions_are_isolated_and_wx_free` checks abstract range arithmetic, not linker layout. |

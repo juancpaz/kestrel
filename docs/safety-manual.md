@@ -12,11 +12,13 @@ The kernel and its linked machine-mode assembly, linker script, compiler,
 boot environment and selected platform hardware are trusted. User tasks may
 issue arbitrary syscalls and access arbitrary addresses, but cannot modify the
 kernel, PMP configuration, timer, PLIC or other tasks' private memory when the
-documented hardware and boot assumptions hold. The design is single-hart:
-secondary harts must remain parked. PMP entries are unlocked and do not protect
-the kernel from malicious or faulty M-mode code. There is no secure boot,
-loader, cryptographic isolation, side-channel defense or proof against all
-hardware faults.
+documented hardware and boot assumptions hold. QEMU runs two harts with
+per-hart stacks, trap state, timers and PMP CSRs; one ticket spinlock
+serializes shared scheduler and task state. RP2350 has no secondary-hart
+bring-up implementation, so its secondary hart remains parked. PMP entries
+are unlocked and do not protect the kernel from malicious or faulty M-mode
+code. There is no secure boot, loader, cryptographic isolation, side-channel
+defense or proof against all hardware faults.
 
 * **Spatial separation and W^X:** `pmp::init` and `pmp::activate` install
   shared RX code, private RW task memory, an optional RW MMIO grant and a
@@ -27,7 +29,7 @@ hardware faults.
   M-mode configures the GP25 mux and pad. The U-mode server is trusted to write
   only the GP25 output bit because PMP cannot constrain individual register
   bits. QEMU gives the server no MMIO and uses its IPC-backed simulated state.
-* **IRQ ownership:** `scheduler::run` rejects duplicate or unrepresentable
+* **IRQ ownership:** `scheduler::run_smp` rejects duplicate or unrepresentable
   IRQ owners. The scheduler records a claim until the owner acknowledges it or
   exits. IRQ waits and acknowledgements also require a matching capability;
   delegation does not transfer IRQ ownership. The interrupt controller and device must conform
@@ -43,10 +45,11 @@ hardware faults.
   accounting is not a precise CPU-time measurement or a hardware watchdog.
   M-mode hangs, disabled interrupts, an indefinitely slow interrupt handler,
   shared hardware contention and timing side channels are outside this bound.
-* **Global blockage:** the scheduler reports `Deadlocked` when no task is ready
-  and no IRQ or future deadline can wake one. This is a state-based check, not
-  a general deadlock detector; waits on absent external events may remain
-  blocked indefinitely.
+* **Global blockage:** each hart may idle independently while the other
+  continues scheduling. The single-hart test scheduler reports `Deadlocked`
+  when no task is ready and no IRQ or future deadline can wake one. This is a
+  state-based check, not a general deadlock detector; waits on absent external
+  events may remain blocked indefinitely.
 
 ## Rust unsafe inventory
 
@@ -58,19 +61,22 @@ operation belongs in the TCB:
 
 | Location | Operations and necessary assumptions |
 |---|---|
-| `main::run_demo`, `tests::boot_hart_id_is_zero` | Read machine CSRs or execute WFI after boot on hart 0. |
+| `main::run_demo`, `tests::boot_hart_id_is_zero` | Read machine CSRs or execute WFI on the current hart in M-mode. |
 | `tests::set_uart_loopback` | Byte-wide volatile access to QEMU's UART MCR from M-mode outside task execution. |
 | `platform::qemu_virt::{read_counter, shutdown}` and `QemuVirt` HAL methods | Volatile accesses use the QEMU `virt` register map, correct widths and alignment; CSRs and WFI run in M-mode. RV32 counter and comparator operations require the documented split-register protocol. |
 | `platform::rp2350::{read32, write32}` and `Rp2350` HAL methods | Volatile accesses are limited to listed aligned RP2350 registers; M-mode owns the Hazard3 interrupt CSRs. UART0 access control permits core 0, and PMP further restricts user access. GP25 pad isolation, function selection and initial output state depend on the RP2350 register map and board wiring. Oscillator, clocks, reset, IRQ and timer behavior depend on board hardware and reset state. `boot_select` reads the documented ROM lookup entry, resolves the RISC-V `RB` reboot function, and calls it with BOOTSEL and no-return-on-success flags; the function-pointer ABI and ROM layout must match the RP2350 revision. |
-| `pmp::{write_config, read_config, sync_pmp, init, activate, assert_configured}` | M-mode PMP CSR and fence operations depend on valid linker bounds, checked encodings, the QEMU CPU's PMP implementation and ordered context switching. |
+| `boot::_start`, `boot::_start_secondary`, `kmain`, `ksecondary_main` | Boot assembly and CLINT MSIP operations must assign distinct aligned stacks, initialize shared state only on hart 0, and release only hart 1 after shared scheduler state is ready. Both entries initialize per-hart trap/timer/PMP state before U-mode. |
+| `cpu::PerCpu` | Atomic per-hart state assumes supported `mhartid` values are 0 and 1 and callers validate indices before access. |
+| `sync::SpinLock::{lock, try_lock}`, `SpinLockGuard::{deref, deref_mut, drop}` | `UnsafeCell` access relies on unique ticket ownership and Acquire/Release ordering. Kernel callers disable local interrupts before acquiring the global lock, do not nest it, and release it before U-mode entry or waiting. |
+| `pmp::{write_config, read_config, sync_pmp, init, activate, assert_configured}` | M-mode PMP CSR and fence operations depend on valid linker bounds, checked encodings, the QEMU CPU's per-hart PMP implementation and ordered context switching. Each hart configures its own CSR state before user entry. |
 | RP2350 `pmp::{init, activate, assert_configured}` | Hazard3 supports the configured NAPOT encodings, 32-byte granularity, entry priority and catch-all denial. Linker bounds, PMP CSR readback and ordered context switches are required; readback alone does not establish hardware isolation. |
 | `task::Task::new` | Zeroes the validated linker-reserved private task slot before U-mode execution. |
-| `scheduler::{Scheduler::switch, InterruptGuard::new, InterruptGuard::drop, with_state, run, task_info}` | WFI and CSRs require M-mode. The `UnsafeCell` requires hart-0-only execution, disabled interrupts and non-reentrant mutable access; entering U-mode requires the validated context and active PMP/traps. `task_info` writes only after checking the entire destination against the caller's private RAM, and handles unaligned destinations. `SharedScheduler`'s unsafe `Sync` implementation depends on the same invariant. |
+| `scheduler::{Scheduler::switch, InterruptGuard::new, InterruptGuard::drop, with_state, run, run_hart, task_info}` | WFI and CSRs require M-mode. Shared scheduler mutation is serialized by `KernelLock`; local interrupts are disabled before acquisition, and SMP idle waiting occurs after releasing the guard. Entering U-mode requires the uniquely assigned task's validated context and active per-hart PMP/trap state. `task_info` writes only after checking the entire destination against the caller's private RAM, and handles unaligned destinations. |
 | `timer::{init, start_scheduler_timer, restore_timer, arm_test_interrupt, disarm_test_interrupt, handle_interrupt}` | M-mode timer CSR operations and test-only byte-wide UART accesses rely on configured traps and QEMU `virt` MMIO. |
-| `trap::{init, assert_ready, finish_user_task, trap_handler}` | M-mode CSR operations depend on the trusted trap-frame layout, vector, return assembly, valid saved context and four-byte `ecall`. |
-| `user::{run, run_context, enter_user_mode}` | Zeroing and context entry require validated linker regions and entry addresses, configured PMP and trap state, and the trusted kernel return frame. |
+| `trap::{init_hart, assert_ready, finish_user_task, trap_handler}` | Per-hart M-mode CSR operations depend on the trusted trap-frame layout, vector, return assembly, valid saved context and four-byte `ecall`. |
+| `user::{run, run_context, run_saved, enter_user_mode}` | New-task initialization and complete saved-context restoration require validated linker regions and entry addresses, configured per-hart PMP and trap state, and the trusted kernel return frame. |
 
-`user::run_context` and `user::enter_user_mode` are unsafe functions with
+`user::run_context`, `user::run_saved` and `user::enter_user_mode` are unsafe functions with
 caller obligations; the Kani-only substitute for `run_context` does not execute
 hardware. `unsafe extern` declarations denote external assembly entry points;
 their safety is established by the actual call sites, not by their types alone.
@@ -105,6 +111,11 @@ every reported unsupported codegen location and foreign symbol is checked.
 Missing or unexpected diagnostic evidence fails the audit. This separate
 diagnostic compilation does not replace or alter the `make verify` proofs.
 The location check is not a complete transitive call-graph proof.
+Kani 0.68.0 treats atomic operations sequentially and does not model concurrent
+hart interleavings. The lock harness therefore checks bounded operation
+sequences and API invariants, not the hardware-level mutual exclusion of
+simultaneous callers; the QEMU SMP integration exercises the implementation
+but is not a formal concurrency proof.
 
 Kani fails verification if an unsupported construct is reachable within a
 harness's modeled bounds and assumptions. Successful harnesses therefore do

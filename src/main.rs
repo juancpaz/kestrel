@@ -13,6 +13,7 @@ mod boot;
 mod cap;
 #[cfg(not(kani))]
 mod console;
+mod cpu;
 mod ipc;
 #[cfg(not(kani))]
 mod panic;
@@ -23,13 +24,33 @@ mod platform {
     pub struct Platform;
 
     pub trait PlatformHal {
+        #[cfg(not(test))]
+        const SMP_SUPPORTED: bool;
         const UART_BASE: usize;
         const UART_SIZE: usize;
+        #[cfg(not(test))]
+        fn start_secondary();
+        fn send_ipi(hart: usize);
+        fn clear_ipi(hart: usize);
+        #[cfg(test)]
+        fn timer_deadline_ticks(hart: usize) -> u64;
+        fn timer_set_next_ticks(hart: usize, deadline: u64);
     }
 
     impl PlatformHal for Platform {
+        #[cfg(not(test))]
+        const SMP_SUPPORTED: bool = false;
         const UART_BASE: usize = 0;
         const UART_SIZE: usize = 8;
+        #[cfg(not(test))]
+        fn start_secondary() {}
+        fn send_ipi(_hart: usize) {}
+        fn clear_ipi(_hart: usize) {}
+        #[cfg(test)]
+        fn timer_deadline_ticks(_hart: usize) -> u64 {
+            0
+        }
+        fn timer_set_next_ticks(_hart: usize, _deadline: u64) {}
     }
 }
 #[cfg(not(kani))]
@@ -42,6 +63,7 @@ mod pmp;
 #[cfg(not(kani))]
 pub mod power;
 mod scheduler;
+pub mod sync;
 pub mod task;
 #[cfg(not(kani))]
 mod timer;
@@ -81,7 +103,7 @@ mod timer {
 
     pub fn handle_interrupt() {}
 
-    pub fn program_deadline(_deadline: u64) {}
+    pub fn program_deadline(_hart: usize, _deadline: u64) {}
 
     pub fn restore_timer(_saved: SavedTimer) {}
 
@@ -93,7 +115,7 @@ mod timer {
         1_000
     }
 
-    pub fn start_scheduler_timer() -> (SavedTimer, u64) {
+    pub fn start_scheduler_timer(_hart: usize) -> (SavedTimer, u64) {
         (SavedTimer, 1)
     }
 
@@ -133,12 +155,23 @@ use core::arch::asm;
 
 #[cfg(not(kani))]
 #[no_mangle]
-pub extern "C" fn kmain() -> ! {
+pub extern "C" fn kmain(hart: usize, stack_top: usize) -> ! {
+    assert_eq!(hart, 0, "primary kernel entry must run on hart 0");
+    cpu::init(hart, stack_top);
     Platform::early_init();
     #[cfg(test)]
     {
         test_main();
         panic!("test runner returned");
+    }
+
+    #[cfg(not(kani))]
+    #[no_mangle]
+    extern "C" fn ksecondary_main(hart: usize, stack_top: usize) -> ! {
+        cpu::init(hart, stack_top);
+        trap::init_hart(hart);
+        pmp::init();
+        scheduler::run_secondary()
     }
 
     #[cfg(not(test))]
@@ -209,7 +242,7 @@ fn run_demo() -> ! {
     let mut fault_caps = CSpace::EMPTY;
     fault_caps.slots[1] = Capability::new(CapObject::TaskEndpoint(1), CapRights::RECV);
 
-    let report = scheduler::run(&[
+    scheduler::run_smp(&[
         task::TaskSpec {
             entry: user_uart::uart_server_task as *const () as usize,
             priority: 2,
@@ -246,12 +279,7 @@ fn run_demo() -> ! {
             cpu_budget_ticks: None,
             cspace: gpio_caps,
         },
-    ]);
-    panic!(
-        "interactive services stopped: {:?}, {} task slots occupied",
-        report.status,
-        report.tasks.iter().flatten().count()
-    )
+    ])
 }
 
 #[cfg(all(test, not(kani)))]
@@ -535,11 +563,15 @@ mod tests {
                 detail: 77,
             })
         );
-        assert!(report.trace().contains(&crate::scheduler::TraceEvent {
-            from: 0,
-            to: 1,
-            reason: crate::scheduler::SwitchReason::Timer,
-        }));
+        assert!(
+            report.trace().contains(&crate::scheduler::TraceEvent {
+                from: 0,
+                to: 1,
+                reason: crate::scheduler::SwitchReason::Timer,
+            }),
+            "unexpected scheduler trace: {:?}",
+            report.trace()
+        );
     }
 
     #[test_case]

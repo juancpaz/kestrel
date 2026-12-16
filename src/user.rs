@@ -43,6 +43,65 @@ run_user_context:
     csrw mscratch, sp
     j enter_user_mode
 
+    .global run_saved_context
+run_saved_context:
+    addi sp, sp, -{user_frame}
+    REG_STORE ra, 0, sp
+    REG_STORE gp, 1, sp
+    REG_STORE tp, 2, sp
+    REG_STORE s0, 3, sp
+    REG_STORE s1, 4, sp
+    REG_STORE s2, 5, sp
+    REG_STORE s3, 6, sp
+    REG_STORE s4, 7, sp
+    REG_STORE s5, 8, sp
+    REG_STORE s6, 9, sp
+    REG_STORE s7, 10, sp
+    REG_STORE s8, 11, sp
+    REG_STORE s9, 12, sp
+    REG_STORE s10, 13, sp
+    REG_STORE s11, 14, sp
+    csrrci t0, mstatus, 8
+    REG_STORE t0, 15, sp
+    csrw mscratch, sp
+    mv t0, a0
+    REG_LOAD t1, 32, t0
+    csrw mepc, t1
+    li t1, 0x1800
+    csrc mstatus, t1
+    REG_LOAD ra, 1, t0
+    REG_LOAD gp, 3, t0
+    REG_LOAD tp, 4, t0
+    REG_LOAD t1, 6, t0
+    REG_LOAD t2, 7, t0
+    REG_LOAD s0, 8, t0
+    REG_LOAD s1, 9, t0
+    REG_LOAD a0, 10, t0
+    REG_LOAD a1, 11, t0
+    REG_LOAD a2, 12, t0
+    REG_LOAD a3, 13, t0
+    REG_LOAD a4, 14, t0
+    REG_LOAD a5, 15, t0
+    REG_LOAD a6, 16, t0
+    REG_LOAD a7, 17, t0
+    REG_LOAD s2, 18, t0
+    REG_LOAD s3, 19, t0
+    REG_LOAD s4, 20, t0
+    REG_LOAD s5, 21, t0
+    REG_LOAD s6, 22, t0
+    REG_LOAD s7, 23, t0
+    REG_LOAD s8, 24, t0
+    REG_LOAD s9, 25, t0
+    REG_LOAD s10, 26, t0
+    REG_LOAD s11, 27, t0
+    REG_LOAD t3, 28, t0
+    REG_LOAD t4, 29, t0
+    REG_LOAD t5, 30, t0
+    REG_LOAD t6, 31, t0
+    REG_LOAD sp, 2, t0
+    REG_LOAD t0, 5, t0
+    mret
+
     .global user_resume
 user_resume:
     REG_LOAD t0, 15, sp
@@ -687,4 +746,14 @@ pub unsafe extern "C" fn enter_user_mode(entry: usize, user_sp: usize) -> ! {
             options(noreturn)
         )
     };
+}
+
+extern "C" {
+    fn run_saved_context(context: *const crate::task::Context) -> UserResult;
+}
+
+pub(crate) unsafe fn run_saved(context: &crate::task::Context) -> UserResult {
+    // SAFETY: The caller selected a validated task context, activated its PMP
+    // regions, and installed this hart's trap stack before entering U-mode.
+    unsafe { run_saved_context(context) }
 }

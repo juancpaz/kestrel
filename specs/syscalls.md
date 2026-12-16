@@ -5,6 +5,12 @@ An `ecall` from U-mode selects the operation in `a7`. `a0..a4` are native
 `usize` words; only inputs and outputs specified below have defined ABI
 meaning. IPC copies `a1..a4` verbatim. `ANY = usize::MAX`; in examples below
 `MAX` means `usize::MAX` on the current architecture. Task IDs are 0–3.
+Syscalls may be issued concurrently by tasks on either supported hart. Their
+shared task, capability, IPC and scheduling state transitions are serialized
+by the single kernel lock; the lock is released before returning to U-mode or
+waiting for an interrupt. `SYS_GET_TICKS` remains the platform's monotonic
+hardware timer value; per-hart scheduling/preemption counters are kernel
+accounting state and are not substituted for that ABI value.
 
 | `a7` | Name | Inputs | Return and postcondition |
 |---:|---|---|---|

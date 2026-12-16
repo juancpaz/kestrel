@@ -44,7 +44,8 @@ SECTIONS
     }
 
     .stack (NOLOAD) : {
-        . += 64K;
+        _stack_bottom = .;
+        . += 128K;
         _stack_top = .;
     }
     . = ALIGN(4096);

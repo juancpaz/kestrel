@@ -5,7 +5,6 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::platform::{Platform, PlatformHal};
 const MTIE: usize = 1 << 7;
-#[cfg(not(test))]
 const MIE: usize = 1 << 3;
 
 static TICKS: AtomicUsize = AtomicUsize::new(0);
@@ -37,8 +36,8 @@ pub fn time() -> u64 {
     Platform::timer_now_ticks()
 }
 
-fn schedule_after(interval: u64) {
-    Platform::timer_set_next_ticks(time().saturating_add(interval));
+fn schedule_after(hart: usize, interval: u64) {
+    Platform::timer_set_next_ticks(hart, time().saturating_add(interval));
 }
 
 pub fn scheduler_quantum_ticks() -> u64 {
@@ -49,15 +48,19 @@ pub fn timer_freq_hz() -> u64 {
     Platform::timer_freq_hz()
 }
 
-pub fn program_deadline(deadline: u64) {
-    Platform::timer_set_next_ticks(deadline);
+pub fn program_deadline(hart: usize, deadline: u64) {
+    Platform::timer_set_next_ticks(hart, deadline);
 }
 
 #[cfg(not(test))]
 pub fn init() {
-    schedule_after(Platform::timer_freq_hz() / 2);
-    // SAFETY: The timer and trap vector are initialized before enabling these
-    // M-mode interrupt bits on the sole kernel hart.
+    init_hart(crate::cpu::hart_id());
+}
+
+pub fn init_hart(hart: usize) {
+    schedule_after(hart, Platform::timer_freq_hz() / 2);
+    // SAFETY: The timer and per-hart trap vector are initialized before
+    // enabling these M-mode interrupt bits on the current hart.
     unsafe {
         asm!("csrs mie, {}", in(reg) MTIE);
         asm!("csrs mstatus, {}", in(reg) MIE);
@@ -65,34 +68,48 @@ pub fn init() {
 }
 
 pub struct SavedTimer {
+    #[cfg(test)]
     compare: u64,
+    #[cfg(test)]
     enabled: bool,
+    #[cfg(test)]
+    hart: usize,
 }
 
-pub fn start_scheduler_timer() -> (SavedTimer, u64) {
+pub fn start_scheduler_timer(hart: usize) -> (SavedTimer, u64) {
+    #[cfg(test)]
     let mie: usize;
-    let compare = Platform::timer_deadline_ticks();
+    #[cfg(test)]
+    let compare = Platform::timer_deadline_ticks(hart);
+    #[cfg(test)]
     // SAFETY: The kernel reads its own M-mode interrupt-enable CSR.
-    unsafe { asm!("csrr {}, mie", out(reg) mie) };
+    unsafe {
+        asm!("csrr {}, mie", out(reg) mie)
+    };
     let deadline = time().saturating_add(scheduler_quantum_ticks());
-    program_deadline(deadline);
+    program_deadline(hart, deadline);
     // SAFETY: A comparator deadline has been installed before enabling MTIE.
     unsafe { asm!("csrs mie, {}", in(reg) MTIE) };
     (
         SavedTimer {
+            #[cfg(test)]
             compare,
+            #[cfg(test)]
             enabled: mie & MTIE != 0,
+            #[cfg(test)]
+            hart,
         },
         deadline,
     )
 }
 
+#[cfg(test)]
 pub fn restore_timer(saved: SavedTimer) {
     // SAFETY: M-mode owns mie and the comparator; MTIE is disabled while
     // restoring the previously saved comparator and enable state.
     unsafe {
         asm!("csrc mie, {}", in(reg) MTIE);
-        Platform::timer_set_next_ticks(saved.compare);
+        Platform::timer_set_next_ticks(saved.hart, saved.compare);
         if saved.enabled {
             asm!("csrs mie, {}", in(reg) MTIE);
         }
@@ -108,7 +125,7 @@ pub fn ticks() -> usize {
 pub fn arm_test_interrupt() {
     // SAFETY: Tests install the trap vector before enabling the M-mode timer.
     unsafe {
-        Platform::timer_set_next_ticks(time().wrapping_add(1_000));
+        Platform::timer_set_next_ticks(0, time().wrapping_add(1_000));
         asm!("csrs mie, {}", in(reg) MTIE);
     }
 }
@@ -120,6 +137,7 @@ pub fn disarm_test_interrupt() {
 }
 
 pub fn handle_interrupt() {
+    crate::cpu::record_tick(crate::cpu::hart_id());
     #[cfg(test)]
     {
         let byte = UART_INJECTION.load(Ordering::Acquire);
@@ -136,7 +154,7 @@ pub fn handle_interrupt() {
         }
     }
     if !crate::scheduler::active() {
-        schedule_after(Platform::timer_freq_hz() / 2);
+        schedule_after(crate::cpu::hart_id(), Platform::timer_freq_hz() / 2);
     }
     let next = TICKS.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     if next <= 3 && !crate::scheduler::active() {

@@ -26,7 +26,7 @@ linker symbols, not fixed sizes for variable-length kernel sections.
 | 2 | `_rodata_start` to `_rodata_end` | Kernel read-only data, ending on a 4 KiB boundary. |
 | 3 | `_data_start` to `_data_end` | Initialized kernel data, ending on a 4 KiB boundary. |
 | 4 | `_bss_start` to `_bss_end` | `NOLOAD` zero-initialized kernel data, ending on a 4 KiB boundary. |
-| 5 | `.stack` | 64 KiB kernel stack, followed by alignment to `_kernel_end`. |
+| 5 | `.stack` | Two dedicated 64 KiB M-mode stacks, one per supported hart, followed by alignment to `_kernel_end`. |
 | 6 | `_user_start` to `_user_code_end` | Shared `.user.text`, exactly one 4 KiB page including padding. |
 | 7 | `_user_code_end` to `_user_tasks_end` | Four consecutive private 12 KiB task data/stack regions, reserved as `NOLOAD`. `_user_end` is the end of slot 0. |
 
@@ -55,6 +55,14 @@ U-mode. Addresses in `pmpaddr` are encoded with the architectural `>> 2`;
 RV64 configures these entries through `pmpcfg0`, and RV32 through `pmpcfg0`
 and `pmpcfg1`. RP2350 instead uses NAPOT entries 0, 1 and 2 for code, private RAM and one
 optional UART or GPIO MMIO grant, followed by catch-all deny in entry 3.
+
+**REQ-SMP-003.**
+PMP CSRs are hart-local. Before either hart enters or resumes a U-mode task,
+that hart installs and verifies the task's private region and optional MMIO
+grant in its own PMP registers. Shared code bounds may be identical, but a
+private task mapping is never inferred from the other hart's PMP state. A
+context switch may not return to U-mode until the current hart's PMP state
+matches its exclusively assigned `Running` task.
 
 **REQ-PMP-003.** At scheduler setup, an MMIO grant must have a power-of-two
 size, be aligned to its size, not overflow, and not overlap another task's

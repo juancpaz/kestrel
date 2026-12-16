@@ -195,7 +195,8 @@ fn config_hi(region: Option<MmioRegion>) -> usize {
 #[cfg(not(kani))]
 fn write_config(region: Option<MmioRegion>) {
     #[cfg(target_arch = "riscv64")]
-    // SAFETY: The kernel runs in M-mode on hart 0 and owns the PMP CSRs.
+    // SAFETY: The current kernel hart runs in M-mode and owns its hart-local
+    // PMP CSRs; checked linker bounds and encodings constrain the entries.
     unsafe {
         asm!("csrw pmpcfg0, {}", in(reg) CONFIG_LO | (config_hi(region) << 32));
     }
@@ -210,7 +211,7 @@ fn write_config(region: Option<MmioRegion>) {
 #[cfg(not(kani))]
 fn read_config() -> (usize, usize) {
     let low: usize;
-    // SAFETY: The single kernel hart reads the implemented M-mode PMP CSR.
+    // SAFETY: The current kernel hart reads its implemented M-mode PMP CSR.
     unsafe { asm!("csrr {}, pmpcfg0", out(reg) low) };
     #[cfg(target_arch = "riscv64")]
     {
@@ -275,7 +276,7 @@ pub fn init() {
     }
     write_config(None);
     sync_pmp();
-    // SAFETY: The single kernel hart executes fence.i after PMP initialization.
+    // SAFETY: The current kernel hart executes fence.i after PMP initialization.
     unsafe { asm!("fence.i") };
 
     assert_configured(0, None);

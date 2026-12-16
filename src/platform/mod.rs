@@ -31,6 +31,8 @@ pub struct SystemInfo {
 }
 
 pub trait PlatformHal {
+    #[cfg(not(test))]
+    const SMP_SUPPORTED: bool;
     const UART_BASE: usize;
     const UART_IRQ: u32;
     const UART_SIZE: usize;
@@ -40,9 +42,14 @@ pub trait PlatformHal {
     fn early_init();
     fn debug_putc(byte: u8);
     fn timer_now_ticks() -> u64;
-    fn timer_deadline_ticks() -> u64;
-    fn timer_set_next_ticks(deadline: u64);
+    #[cfg(test)]
+    fn timer_deadline_ticks(hart: usize) -> u64;
+    fn timer_set_next_ticks(hart: usize, deadline: u64);
     fn timer_freq_hz() -> u64;
+    #[cfg(not(test))]
+    fn start_secondary();
+    fn send_ipi(hart: usize);
+    fn clear_ipi(hart: usize);
     fn irq_init();
     fn irq_enable(irq: u32, enabled: bool);
     fn irq_claim() -> Option<u32>;

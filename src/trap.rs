@@ -1,3 +1,4 @@
+use crate::platform::PlatformHal;
 use core::arch::asm;
 
 xlen_global_asm!(
@@ -114,8 +115,14 @@ extern "C" {
 }
 
 pub fn init() {
-    // SAFETY: Hart 0 runs in M-mode; the aligned trap_vector is linked into
-    // executable kernel text, and interrupts are disabled before installing it.
+    init_hart(crate::cpu::hart_id());
+}
+
+pub fn init_hart(hart: usize) {
+    assert_ne!(crate::cpu::exception_stack_top(hart), 0);
+    // SAFETY: The current hart runs in M-mode; the aligned trap_vector is linked into
+    // executable kernel text, and interrupts are disabled on this hart before
+    // installing the shared trap vector and initializing its mscratch state.
     unsafe {
         asm!("csrci mstatus, 8");
         asm!("csrw mscratch, zero");
@@ -126,7 +133,7 @@ pub fn init() {
 pub fn assert_ready() {
     let vector: usize;
     let scratch: usize;
-    // SAFETY: mtvec and mscratch are M-mode CSRs owned by the kernel.
+    // SAFETY: mtvec and mscratch are M-mode CSRs owned by the current hart.
     unsafe {
         asm!("csrr {}, mtvec", out(reg) vector);
         asm!("csrr {}, mscratch", out(reg) scratch);
@@ -180,23 +187,35 @@ extern "C" fn trap_handler(frame: &mut TrapFrame) {
         asm!("csrr {}, mstatus", out(reg) status);
     }
     let from_user = status & (3 << 11) == 0;
+    let hart = crate::cpu::hart_id();
 
     const INTERRUPT: usize = 1 << (usize::BITS - 1);
+    const MACHINE_SOFTWARE: usize = 3;
     const MACHINE_TIMER: usize = 7;
     const MACHINE_EXTERNAL: usize = 11;
+    if mcause == INTERRUPT | MACHINE_SOFTWARE {
+        crate::platform::Platform::clear_ipi(hart);
+        if from_user && crate::scheduler::active() {
+            crate::scheduler::handle_software(hart, frame, mepc);
+        }
+        return;
+    }
     if mcause == INTERRUPT | MACHINE_TIMER {
         crate::timer::handle_interrupt();
         if from_user && crate::scheduler::active() {
-            crate::scheduler::handle_timer(frame, mepc);
+            crate::scheduler::handle_timer(hart, frame, mepc);
+        } else if crate::scheduler::active() {
+            crate::scheduler::handle_idle_timer(hart);
         }
         return;
     }
     if mcause == INTERRUPT | MACHINE_EXTERNAL {
-        assert!(
-            from_user && crate::scheduler::active(),
-            "unexpected external interrupt"
-        );
-        crate::scheduler::handle_external(frame, mepc);
+        assert!(crate::scheduler::active(), "unexpected external interrupt");
+        if from_user {
+            crate::scheduler::handle_external(hart, frame, mepc);
+        } else {
+            crate::scheduler::handle_idle_external(hart);
+        }
         return;
     }
 
@@ -282,9 +301,11 @@ extern "C" fn trap_handler(frame: &mut TrapFrame) {
     } else if from_user && matches!(mcause, 1 | 5 | 7) {
         #[cfg(not(feature = "platform-rp2350"))]
         crate::println!(
-            "Security violation: user access fault {}, address {:#x}",
+            "Security violation: user access fault {}, address {:#x}, mepc={:#x}, hart={}",
             mcause,
-            mtval
+            mtval,
+            mepc,
+            hart
         );
         #[cfg(feature = "platform-rp2350")]
         crate::println!(

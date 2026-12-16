@@ -85,6 +85,8 @@ fn read_counter(address: usize) -> u64 {
 }
 
 impl PlatformHal for Rp2350 {
+    #[cfg(not(test))]
+    const SMP_SUPPORTED: bool = false;
     const UART_BASE: usize = UART;
     const UART_IRQ: u32 = UART_IRQ;
     const UART_SIZE: usize = 128;
@@ -137,11 +139,14 @@ impl PlatformHal for Rp2350 {
         read_counter(MTIME)
     }
 
-    fn timer_deadline_ticks() -> u64 {
+    #[cfg(test)]
+    fn timer_deadline_ticks(hart: usize) -> u64 {
+        assert_eq!(hart, 0);
         read_counter(MTIMECMP)
     }
 
-    fn timer_set_next_ticks(deadline: u64) {
+    fn timer_set_next_ticks(hart: usize, deadline: u64) {
+        assert_eq!(hart, 0);
         write32(MTIMECMP, u32::MAX);
         write32(MTIMECMP + 4, (deadline >> 32) as u32);
         write32(MTIMECMP, deadline as u32);
@@ -149,6 +154,17 @@ impl PlatformHal for Rp2350 {
 
     fn timer_freq_hz() -> u64 {
         12_000_000
+    }
+
+    #[cfg(not(test))]
+    fn start_secondary() {}
+
+    fn send_ipi(hart: usize) {
+        assert_eq!(hart, 0);
+    }
+
+    fn clear_ipi(hart: usize) {
+        assert_eq!(hart, 0);
     }
 
     fn irq_init() {

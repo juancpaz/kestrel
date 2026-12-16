@@ -7,6 +7,7 @@ use super::PlatformHal;
 const UART_BASE: usize = 0x1000_0000;
 const MTIME: usize = 0x0200_bff8;
 const MTIMECMP: usize = 0x0200_4000;
+const MSIP: usize = 0x0200_0000;
 const PLIC: usize = 0x0c00_0000;
 const ENABLE: usize = PLIC + 0x2000;
 const THRESHOLD: usize = PLIC + 0x20_0000;
@@ -41,12 +42,14 @@ fn shutdown(value: u32) -> ! {
     // SAFETY: QEMU virt maps the aligned sifive_test control register at this address.
     unsafe { write_volatile(SIFIVE_TEST as *mut u32, value) };
     loop {
-        // SAFETY: This code runs on hart 0 in M-mode; WFI requires no memory operands.
+        // SAFETY: Shutdown is invoked in M-mode; WFI has no memory operands.
         unsafe { asm!("wfi") };
     }
 }
 
 impl PlatformHal for QemuVirt {
+    #[cfg(not(test))]
+    const SMP_SUPPORTED: bool = true;
     const UART_BASE: usize = UART_BASE;
     const UART_IRQ: u32 = 10;
     const UART_SIZE: usize = 8;
@@ -73,22 +76,26 @@ impl PlatformHal for QemuVirt {
         read_counter(MTIME)
     }
 
-    fn timer_deadline_ticks() -> u64 {
-        read_counter(MTIMECMP)
+    #[cfg(test)]
+    fn timer_deadline_ticks(hart: usize) -> u64 {
+        assert!(hart < crate::cpu::MAX_HARTS);
+        read_counter(MTIMECMP + hart * 8)
     }
 
-    fn timer_set_next_ticks(deadline: u64) {
+    fn timer_set_next_ticks(hart: usize, deadline: u64) {
+        assert!(hart < crate::cpu::MAX_HARTS);
+        let address = MTIMECMP + hart * 8;
         #[cfg(target_arch = "riscv64")]
         // SAFETY: MTIMECMP is an aligned, 64-bit QEMU virt CLINT register.
         unsafe {
-            write_volatile(MTIMECMP as *mut u64, deadline);
+            write_volatile(address as *mut u64, deadline);
         }
         #[cfg(target_arch = "riscv32")]
         // SAFETY: MTIMECMP halves are aligned 32-bit CLINT registers; the high-first
         // sequence avoids a transient earlier deadline.
         unsafe {
-            let low = MTIMECMP as *mut u32;
-            let high = (MTIMECMP + 4) as *mut u32;
+            let low = address as *mut u32;
+            let high = (address + 4) as *mut u32;
             write_volatile(high, u32::MAX);
             write_volatile(low, deadline as u32);
             write_volatile(high, (deadline >> 32) as u32);
@@ -99,9 +106,31 @@ impl PlatformHal for QemuVirt {
         10_000_000
     }
 
+    #[cfg(not(test))]
+    fn start_secondary() {
+        // SAFETY: MSIP for hart 1 is the aligned CLINT software-interrupt
+        // register; hart 0 releases the secondary only after shared state is ready.
+        unsafe {
+            write_volatile((MSIP + 4) as *mut u32, 1);
+            asm!("fence iorw, iorw");
+        }
+    }
+
+    fn send_ipi(hart: usize) {
+        assert!(hart < crate::cpu::MAX_HARTS);
+        // SAFETY: The checked hart selects its aligned CLINT MSIP register.
+        unsafe { write_volatile((MSIP + hart * 4) as *mut u32, 1) };
+    }
+
+    fn clear_ipi(hart: usize) {
+        assert!(hart < crate::cpu::MAX_HARTS);
+        // SAFETY: The checked hart selects its aligned CLINT MSIP register.
+        unsafe { write_volatile((MSIP + hart * 4) as *mut u32, 0) };
+    }
+
     fn irq_init() {
         // SAFETY: These are aligned PLIC machine-context registers; mie is an
-        // M-mode CSR and is accessed only by the single kernel hart.
+        // M-mode CSR and is accessed only by the IRQ-owning hart 0.
         unsafe {
             write_volatile(ENABLE as *mut u32, 0);
             write_volatile((ENABLE + 4) as *mut u32, 0);
