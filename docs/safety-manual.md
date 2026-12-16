@@ -56,6 +56,13 @@ all hardware faults.
   when no task is ready and no IRQ or future deadline can wake one. This is a
   state-based check, not a general deadlock detector; waits on absent external
   events may remain blocked indefinitely.
+* **Watchdog and panic path:** RP2350 arms the hardware watchdog for 2000 ms
+  and Hart 0 reloads it on scheduler timer progress and idle. The tick source,
+  reset-selection register and watchdog control are platform-specific MMIO;
+  startup and reset must be validated on the physical board. Panic diagnostics
+  use direct polling UART writes, bypassing locks and formatting, and an atomic
+  flag permits one hart to own the record. A stalled UART can still stall panic
+  reporting; RP2350 then triggers watchdog reset, while QEMU halts in `wfi`.
 
 ## Rust unsafe inventory
 
@@ -72,6 +79,7 @@ operation belongs in the TCB:
 | `platform::qemu_virt::{read_counter, shutdown}` and `QemuVirt` HAL methods | Volatile accesses use the QEMU `virt` register map, correct widths and alignment; CSRs and WFI run in M-mode. RV32 counter and comparator operations require the documented split-register protocol. |
 | `platform::rp2350::{read32, write32}` and `Rp2350` HAL methods | Volatile accesses are limited to listed aligned RP2350 registers; M-mode owns the Hazard3 interrupt CSRs. SIO FIFO startup uses `FIFO_ST`, `FIFO_WR`, and `FIFO_RD`, validates each echo with a finite poll bound, and issues Hazard3's SDK `SEV` primitive (`slt x0, x0, x1`). SIO software-interrupt set/clear bits and the current hart's machine-timer comparator are used only for the checked hart. UART0 access control permits core 0, and PMP further restricts user access. GP25 pad isolation, function selection and initial output state depend on the RP2350 register map and board wiring. Oscillator, clocks, reset, IRQ and timer behavior depend on board hardware and reset state. `boot_select` reads the documented ROM lookup entry, resolves the RISC-V `RB` reboot function, and calls it with BOOTSEL and no-return-on-success flags; the function-pointer ABI and ROM layout must match the RP2350 revision. |
 | `platform::rp2350::fifo_exchange`, `launch_secondary_hart` | The boot ROM is waiting for Core 1 launch words; the primary uses the documented six-word order, verifies each echo, and does not continue on a mismatched or timed-out response. The vector table, Core 1 stack and `_start_secondary` entry are linked kernel symbols within the RP2350 image. |
+| `platform::rp2350::{watchdog_init,watchdog_kick,watchdog_reboot}` | The aligned WATCHDOG, TICKS and PSM addresses are RP2350 M-mode registers; initialization sets the documented 1 MHz tick and 24-bit load range, preserves oscillator blocks across watchdog reset, and enables or triggers only the intended watchdog behavior. |
 | `boot::_start`, `boot::_start_secondary`, `kmain`, `ksecondary_main` | Boot assembly and platform release operations must assign distinct aligned stacks, initialize shared state only on hart 0, and release only hart 1 after shared scheduler state is ready. Both entries initialize per-hart trap/timer/PMP state before U-mode. |
 | `cpu::PerCpu` | Atomic per-hart state assumes supported `mhartid` values are 0 and 1 and callers validate indices before access. `active_harts` counts only records published after per-hart initialization. |
 | `sync::SpinLock::{lock, try_lock}`, `SpinLockGuard::{deref, deref_mut, drop}` | `UnsafeCell` access relies on unique ticket ownership and Acquire/Release ordering. Kernel callers disable local interrupts before acquiring the global lock, do not nest it, and release it before U-mode entry or waiting. |
@@ -81,6 +89,7 @@ operation belongs in the TCB:
 | `scheduler::{Scheduler::switch, InterruptGuard::new, InterruptGuard::drop, with_state, run, run_hart, task_info}` | WFI and CSRs require M-mode. Shared scheduler mutation is serialized by `KernelLock`; local interrupts are disabled before acquisition, and SMP idle waiting occurs after releasing the guard. Entering U-mode requires the uniquely assigned task's validated context and active per-hart PMP/trap state. `task_info` writes only after checking the entire destination against the caller's private RAM, and handles unaligned destinations. |
 | `timer::{init, start_scheduler_timer, restore_timer, arm_test_interrupt, disarm_test_interrupt, handle_interrupt}` | M-mode timer CSR operations and test-only byte-wide UART accesses rely on configured traps and QEMU `virt` MMIO. |
 | `trap::{init_hart, assert_ready, finish_user_task, trap_handler}` | Per-hart M-mode CSR operations depend on the trusted trap-frame layout, vector, return assembly, valid saved context and four-byte `ecall`. |
+| `panic::panic` | M-mode CSR reads capture the current hart and trap state; `PANIC_IN_PROGRESS` elects a single UART writer without acquiring kernel locks. Direct byte writes use the platform's polling UART. The RP2350 watchdog trigger must remain functional after the record; QEMU halts with WFI. |
 | `user::{run, run_context, run_saved, enter_user_mode}` | New-task initialization and complete saved-context restoration require validated linker regions and entry addresses, configured per-hart PMP and trap state, and the trusted kernel return frame. |
 
 `user::run_context`, `user::run_saved` and `user::enter_user_mode` are unsafe functions with

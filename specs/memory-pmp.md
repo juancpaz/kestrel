@@ -111,3 +111,21 @@ when granted, and entry 3 active NAPOT deny. `MAX_PMP_REGIONS` is therefore
 permissions: code is RX, private RAM and granted MMIO are RW, and catch-all
 deny is none. QEMU TOR ranges reflect the configured boundary pairs; the
 deny entry covers the platform's encoded physical address range.
+
+## RP2350 watchdog register access
+
+**REQ-PLAT-005.** The RP2350 watchdog and tick-generator registers are
+M-mode-only platform controls and are never granted to U-mode tasks:
+
+| Register | Address | Purpose |
+|---|---:|---|
+| `WATCHDOG_CTRL` | `0x400d8000` | Enable or trigger watchdog reset. |
+| `WATCHDOG_LOAD` | `0x400d8004` | Set/reload the bounded timeout in 1 MHz ticks. |
+| `TICKS_WATCHDOG_CTRL` | `0x40108030` | Enable the dedicated watchdog tick generator. |
+| `TICKS_WATCHDOG_CYCLES` | `0x40108034` | Set 12 reference-clock cycles per 1 MHz tick. |
+| `PSM_WDSEL` | `0x40018008` | Select resettable blocks, preserving ROSC and XOSC. |
+
+Initialization disables the watchdog while programming the tick source,
+reset selection, and load value, then enables it. A 2000 ms timeout fits the
+24-bit load counter. Kicks reload the configured timeout; panic reset uses the
+watchdog's software trigger bit after diagnostics have been written.

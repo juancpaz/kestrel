@@ -32,6 +32,8 @@ mod platform {
         fn start_secondary() -> bool;
         fn send_ipi(hart: usize);
         fn clear_ipi(hart: usize);
+        fn watchdog_kick();
+        fn watchdog_reboot() -> !;
         #[cfg(test)]
         fn timer_deadline_ticks(hart: usize) -> u64;
         fn timer_set_next_ticks(hart: usize, deadline: u64);
@@ -48,6 +50,10 @@ mod platform {
         }
         fn send_ipi(_hart: usize) {}
         fn clear_ipi(_hart: usize) {}
+        fn watchdog_kick() {}
+        fn watchdog_reboot() -> ! {
+            loop {}
+        }
         #[cfg(test)]
         fn timer_deadline_ticks(_hart: usize) -> u64 {
             0
@@ -161,6 +167,7 @@ pub extern "C" fn kmain(hart: usize, stack_top: usize) -> ! {
     assert_eq!(hart, 0, "primary kernel entry must run on hart 0");
     cpu::init(hart, stack_top);
     Platform::early_init();
+    Platform::watchdog_init(2_000);
     #[cfg(test)]
     {
         test_main();

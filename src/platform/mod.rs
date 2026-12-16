@@ -56,6 +56,9 @@ pub trait PlatformHal {
     fn irq_enable(irq: u32, enabled: bool);
     fn irq_claim() -> Option<u32>;
     fn irq_complete(irq: u32);
+    fn watchdog_init(timeout_ms: u32);
+    fn watchdog_kick();
+    fn watchdog_reboot() -> !;
     fn boot_select() -> Result<(), BootSelectError>;
     fn shutdown_ok() -> !;
     fn shutdown_fail(code: NonZeroU8) -> !;

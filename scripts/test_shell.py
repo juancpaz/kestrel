@@ -92,6 +92,21 @@ def main():
                 or b"grant <slot> <task> <rights>" not in output
                 or b"led blink <ms>|blink off" not in output):
             raise RuntimeError("help output is incomplete")
+        command_names = (
+            b"help", b"clear", b"ps", b"ticks", b"sleep <ms>", b"sysinfo",
+            b"caps [task_id]", b"pmp [task_id]", b"grant <slot> <task> <rights>",
+            b"fault [mem|cap|spin]", b"led on|off|toggle", b"led status",
+            b"led blink <ms>|blink off", b"bootsel",
+        )
+        help_rows = [
+            line for line in output.splitlines()
+            if len(line) > 30 and any(line.startswith(name) for name in command_names)
+        ]
+        pmp_row = next((row for row in help_rows if row.startswith(b"pmp [task_id]")), b"")
+        if (len(help_rows) != len(command_names)
+                or any(len(row) < 31 or row[30:31] == b" " for row in help_rows)
+                or pmp_row[30:] != b"Inspecciona regiones PMP"):
+            raise RuntimeError("help descriptions are not aligned to the 30-character column")
         restart_qemu()
         output = command_output(b"clear\n", preserve_ansi=True)
         if b"\x1b[2J\x1b[H" not in output:

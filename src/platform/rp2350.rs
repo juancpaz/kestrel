@@ -1,10 +1,14 @@
 use core::arch::asm;
 use core::num::NonZeroU8;
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::PlatformHal;
 
 const UART: usize = 0x4007_0000;
+const WATCHDOG: usize = 0x400d_8000;
+const TICKS: usize = 0x4010_8000;
+const PSM: usize = 0x4001_8000;
 const SIO: usize = 0xd000_0000;
 const FIFO_ST: usize = SIO + 0x50;
 const FIFO_WR: usize = SIO + 0x54;
@@ -24,6 +28,13 @@ const FIFO_READY: u32 = 1 << 1;
 const FIFO_VALID: u32 = 1;
 const FIFO_TIMEOUT_POLLS: usize = 100_000;
 const CORE_STACK_SIZE: usize = 64 * 1024;
+const WATCHDOG_ENABLE: u32 = 1 << 30;
+const WATCHDOG_TRIGGER: u32 = 1 << 31;
+const WATCHDOG_TICK_ENABLE: u32 = 1;
+const WATCHDOG_TICK_CYCLES: u32 = 12;
+const WATCHDOG_LOAD_MAX_MS: u32 = 16_777;
+const PSM_WDSEL_RESET_BLOCKS: u32 = 0x01ff_fff3;
+static WATCHDOG_LOAD_US: AtomicU32 = AtomicU32::new(0);
 
 extern "C" {
     fn _start_secondary();
@@ -115,6 +126,11 @@ fn write32(address: usize, value: u32) {
             | 0x4003_8008
             | 0x4003_8068
             | 0x4006_00a0
+            | 0x4001_8008
+            | 0x4010_8030
+            | 0x4010_8034
+            | 0x400d_8000
+            | 0x400d_8004
             | 0xd000_0014
             | 0xd000_0018
             | 0xd000_001c
@@ -268,6 +284,34 @@ impl PlatformHal for Rp2350 {
 
     fn irq_complete(irq: u32) {
         Self::irq_enable(irq, true);
+    }
+
+    fn watchdog_init(timeout_ms: u32) {
+        assert!((1..=WATCHDOG_LOAD_MAX_MS).contains(&timeout_ms));
+        write32(WATCHDOG, 0);
+        write32(TICKS + 0x34, WATCHDOG_TICK_CYCLES);
+        write32(TICKS + 0x30, WATCHDOG_TICK_ENABLE);
+        write32(PSM + 0x08, PSM_WDSEL_RESET_BLOCKS);
+        let load_us = timeout_ms * 1_000;
+        WATCHDOG_LOAD_US.store(load_us, Ordering::Release);
+        write32(WATCHDOG + 0x04, load_us);
+        write32(WATCHDOG, WATCHDOG_ENABLE);
+    }
+
+    fn watchdog_kick() {
+        let load_us = WATCHDOG_LOAD_US.load(Ordering::Acquire);
+        if load_us != 0 {
+            write32(WATCHDOG + 0x04, load_us);
+        }
+    }
+
+    fn watchdog_reboot() -> ! {
+        write32(WATCHDOG, WATCHDOG_TRIGGER);
+        loop {
+            // SAFETY: Watchdog reset is already requested; M-mode WFI waits if
+            // this silicon revision does not immediately reset the core.
+            unsafe { asm!("wfi") };
+        }
     }
 
     fn boot_select() -> Result<(), super::BootSelectError> {

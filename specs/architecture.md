@@ -87,11 +87,13 @@ rejected without invoking a syscall.
 
 **REQ-SHELL-007.** On startup the shell prints the compact banner
 `Kestrel Microkernel v0.1.0 | RISC-V SMP | PMP Isolation`. `help` presents a
-two-column `COMANDO`/`DESCRIPCIÓN` table grouped into Sistema, Seguridad y
-Capacidades, Pruebas de Fallo, and Hardware. `clear` emits the ANSI clear-screen
-and home sequence. The prompt uses a subtle ANSI color; `ps` colors only the
-state label (`Running` green, `Terminated` red) and preserves the exact text
-labels. The shell keeps the last eight commands in a circular, fixed-size
+two-column `COMANDO`/`DESCRIPCIÓN` table with a fixed 30-character command
+column, grouped into Sistema, Seguridad y Capacidades, Pruebas de Fallo, and
+Hardware. Every description starts at the same column, including
+`pmp [task_id]`. `clear` emits the ANSI clear-screen and home sequence. The
+prompt uses a subtle ANSI color; `ps` colors only the state label (`Running`
+green, `Terminated` red) and preserves the exact text labels. The shell keeps
+the last eight commands in a circular, fixed-size
 history in its private zero-initialized BSS. Up/down escape sequences navigate
 history, Tab completes a unique command or lists short matches, Ctrl+C cancels
 the current line and prints a fresh prompt, and Ctrl+L clears the terminal
@@ -262,6 +264,8 @@ the static `PlatformHal` interface:
 | `early_init`, `debug_putc` | Early hardware initialization and polling diagnostic output. |
 | `timer_now_ticks`, `timer_deadline_ticks`, `timer_set_next_ticks`, `timer_freq_hz` | Read time and comparator, program the next deadline, and report frequency; ticks and deadlines are `u64`. |
 | `irq_init`, `irq_enable`, `irq_claim`, `irq_complete` | Initialize and control external interrupt sources, claim an optional source, and complete it. |
+| `watchdog_init(timeout_ms)`, `watchdog_kick` | Arm the platform watchdog with a bounded timeout and reload it while the primary hart makes healthy scheduler progress. QEMU implements both as no-ops. |
+| `watchdog_reboot` | Request a controlled platform reset after panic diagnostics; QEMU halts in `wfi`. |
 | `shutdown_ok`, `shutdown_fail(NonZeroU8)` | Terminate successfully or with a nonzero failure code; neither returns. |
 
 QEMU `virt` uses a 10 MHz CLINT, per-hart machine timer/software-interrupt
@@ -271,6 +275,26 @@ platform implementation contains the device addresses and device operations.
 The board-specific linker, PMP and user UART implementations are selected with
 the platform. A different board requires compatible architecture, memory
 layout, PMP, and user-driver arrangements as well as a HAL.
+
+**REQ-RP2350-003.**
+`platform-rp2350` configures the RP2350 watchdog in M-mode during early
+initialization with a bounded 2000 ms timeout. The watchdog tick is derived
+from the 12 MHz reference clock and runs at 1 MHz; the platform configures
+watchdog reset selection to reset the chip while retaining the oscillators.
+Hart 0 reloads the watchdog from its scheduler timer path and while idling, so
+normal task execution and sleeping do not cause a reset. A stalled kernel or
+disabled timer progress is recovered by the watchdog. `platform-qemu` provides
+safe no-op initialization and kick operations. A panic explicitly triggers
+the RP2350 watchdog reset after emitting diagnostics.
+
+**REQ-SAFETY-001.**
+The M-mode panic handler emits
+`[PANIC] hart=<id> mcause=<hex> mepc=<hex> mtval=<hex>` directly through the
+platform's polling UART, without formatting frameworks, heap allocation,
+kernel locks, or scheduler state. An atomic one-writer guard prevents two
+harts from interleaving panic records; a second panicking hart halts without
+writing. RP2350 forces a watchdog reset after the record, while QEMU remains
+halted in `wfi`. UART hardware failure can still prevent a complete record.
 
 ## Native word width
 

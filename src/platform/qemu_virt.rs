@@ -168,6 +168,17 @@ impl PlatformHal for QemuVirt {
         unsafe { write_volatile(CLAIM as *mut u32, irq) };
     }
 
+    fn watchdog_init(_timeout_ms: u32) {}
+
+    fn watchdog_kick() {}
+
+    fn watchdog_reboot() -> ! {
+        loop {
+            // SAFETY: Panic shutdown executes in M-mode; WFI has no memory operands.
+            unsafe { asm!("wfi") };
+        }
+    }
+
     fn boot_select() -> Result<(), super::BootSelectError> {
         Err(super::BootSelectError::Unsupported)
     }

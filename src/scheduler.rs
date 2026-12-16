@@ -705,6 +705,9 @@ pub fn sleep_ms(frame: &mut TrapFrame, mepc: usize) {
 }
 
 pub fn handle_timer(hart: usize, frame: &mut TrapFrame, mepc: usize) {
+    if hart == 0 {
+        crate::platform::Platform::watchdog_kick();
+    }
     with_state(|state| {
         let current = current_task(hart);
         let (quantum_due, woken) = state.advance_timer(hart, crate::timer::time());
@@ -931,6 +934,9 @@ fn run_hart(hart: usize) -> ! {
                 crate::user::run_saved(&task.context);
             }
         } else {
+            if hart == 0 {
+                crate::platform::Platform::watchdog_kick();
+            }
             // SAFETY: The per-hart timer and trap vector are active, and no
             // scheduler lock is held while this hart waits for an interrupt.
             unsafe { asm!("wfi") };
@@ -1185,6 +1191,9 @@ pub fn handle_external(hart: usize, frame: &mut TrapFrame, mepc: usize) {
 }
 
 pub fn handle_idle_timer(hart: usize) {
+    if hart == 0 {
+        crate::platform::Platform::watchdog_kick();
+    }
     with_state(|state| {
         let (_, woken) = state.advance_timer(hart, crate::timer::time());
         if woken.is_some() {
