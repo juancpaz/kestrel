@@ -38,11 +38,17 @@ fn write_hex(value: usize) {
 }
 
 #[panic_handler]
-fn panic(_info: &PanicInfo<'_>) -> ! {
+fn panic(info: &PanicInfo<'_>) -> ! {
+    // SAFETY: Panic runs in M-mode; prevent interrupts from interrupting diagnostics.
+    unsafe { asm!("csrci mstatus, 8") };
+    #[cfg(feature = "platform-rp2350")]
+    {
+        Platform::watchdog_stop();
+    }
     if PANIC_IN_PROGRESS.swap(true, Ordering::AcqRel) {
         loop {
             // SAFETY: The first panic owner will complete the diagnostic and
-            // request reset; this M-mode hart waits without touching shared state.
+            // halt; this M-mode hart waits without touching shared state.
             unsafe { asm!("wfi") };
         }
     }
@@ -64,5 +70,9 @@ fn panic(_info: &PanicInfo<'_>) -> ! {
     write_bytes(b" mtval=");
     write_hex(value);
     write_bytes(b"\r\n");
-    Platform::watchdog_reboot()
+    crate::console::write(format_args!("{}\r\n", info));
+    loop {
+        // SAFETY: Diagnostics are complete and interrupts are disabled in M-mode.
+        unsafe { asm!("wfi") };
+    }
 }

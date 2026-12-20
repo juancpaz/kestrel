@@ -155,10 +155,13 @@ sender capability with `SEND`. The shell holds a local `SEND` capability to
 task 5; the server holds a local `SEND|RECV` endpoint to shell task 1.
 Operation codes are fixed: `I2C_OP_PROBE = 1`, with address in `a2`, and
 `I2C_OP_SCAN = 2`, with no additional request data. Probe replies have status
-`a1 = 0` for ACK, `1` for NACK, or `INVALID` for a rejected address. Scan
+`a1 = 0` for ACK, `1` for NACK, `2` for controller timeout, `3` for
+controller abort, or `INVALID` for a rejected address. Scan
 replies pack the 16-byte address bitmap into the four native payload words
 `a1..a4`, in little-endian byte order, with unused RV64 bytes zero. Bit `a % 8`
-in byte `a / 8` represents address `a`. Only addresses `0x08..=0x77` are
+in byte `a / 8` represents address `a`. A scan error instead sets bit 0 of
+`a1`, with error code in `a2` and failing address in `a3`; bit 0 cannot be set
+in a successful scan because address zero is reserved. Only addresses `0x08..=0x77` are
 probed; reserved addresses and unknown operations are rejected. QEMU's
 deterministic server model ACKs only `0x3C` and `0x68`; RP2350 uses the
 server-owned PMP MMIO mapping and bounded controller probes.

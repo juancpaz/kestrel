@@ -23,9 +23,11 @@ pub struct PmpRegionSnapshot {
     pub permissions: u64,
 }
 const RX: usize = 0x1d;
-const RW: usize = 0x1b;
+// RP2350-E6: read and execute bits are transposed relative to standard RISC-V.
+const RW: usize = 0x1e;
 const DENY: usize = 0x18;
 const ALL: usize = 0x3fff_ffff;
+const NAPOT_GRAIN_BITS: usize = 0b11;
 
 extern "C" {
     static _user_start: u8;
@@ -149,13 +151,18 @@ pub fn assert_configured(slot: usize, region: Option<MmioRegion>) {
         asm!("csrr {}, pmpaddr3", out(reg) deny);
     }
     assert_eq!(config, expected);
-    assert_eq!(code, encode(addr_of!(_user_start) as usize, 16384));
-    assert_eq!(task, encode(start, TASK_MEMORY_SIZE));
-    assert_eq!(deny, ALL);
+    // The RP2350-era Hazard3 CSR read path clears these internally fixed-one
+    // NAPOT bits. Keep the written encoding and all significant readback bits.
+    assert_eq!(
+        code | NAPOT_GRAIN_BITS,
+        encode(addr_of!(_user_start) as usize, 16384)
+    );
+    assert_eq!(task | NAPOT_GRAIN_BITS, encode(start, TASK_MEMORY_SIZE));
+    assert_eq!(deny | NAPOT_GRAIN_BITS, ALL);
     if let Some(region) = region {
         let actual: usize;
         // SAFETY: The current M-mode hart may read its PMP address register.
         unsafe { asm!("csrr {}, pmpaddr2", out(reg) actual) };
-        assert_eq!(actual, encode(region.start, region.size));
+        assert_eq!(actual | NAPOT_GRAIN_BITS, encode(region.start, region.size));
     }
 }

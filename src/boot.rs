@@ -83,7 +83,29 @@ _start:
     j _start_secondary
 
     .global _start_secondary
+    .balign 4
 _start_secondary:
+    .if {rp2350}
+    csrci mstatus, 8
+    csrw mie, zero
+    fence.i
+    .option push
+    .option norelax
+    la t0, RP2350_CORE1_RELEASE
+    .option pop
+    li t2, 100000
+    li t3, 1
+1:
+    lw t1, 0(t0)
+    beq t1, t3, 2f
+    li t4, 3
+    beq t1, t4, .Lboot_park
+    addi t2, t2, -1
+    bnez t2, 1b
+    j .Lboot_park
+2:
+    fence r, rw
+    .endif
     csrr a0, mhartid
     li t0, 1
     bne a0, t0, .Lboot_park
@@ -101,5 +123,6 @@ _start_secondary:
 .Lboot_park:
     wfi
     j .Lboot_park
-"#
+"#,
+    rp2350 = const cfg!(feature = "platform-rp2350") as usize,
 );

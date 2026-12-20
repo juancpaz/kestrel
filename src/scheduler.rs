@@ -933,10 +933,12 @@ pub fn run_secondary() -> ! {
         "secondary hart started before scheduler initialization"
     );
     crate::trap::assert_ready();
-    crate::timer::init_hart(hart);
-    crate::cpu::mark_active(hart);
     let (_, deadline) = crate::timer::start_scheduler_timer(hart);
     with_state(|state| state.quantum_deadline_ticks[hart] = deadline);
+    crate::timer::enable_hart_interrupts();
+    #[cfg(feature = "platform-rp2350")]
+    crate::platform::Platform::await_core1_release();
+    crate::cpu::mark_active(hart);
     run_hart(hart)
 }
 
@@ -950,9 +952,12 @@ fn run_hart(hart: usize) -> ! {
             let task = state.tasks[next].as_mut().expect("missing ready task");
             cpu::set_current_task(hart, Some(next));
             cpu::set_last_task(hart, next);
+            #[cfg(feature = "platform-qemu")]
             if cpu::mark_first_task_started(hart) {
                 crate::println!("SMP hart {} running task {}", hart, next);
             }
+            #[cfg(feature = "platform-rp2350")]
+            cpu::mark_first_task_started(hart);
             Some(*task)
         });
         if let Some(task) = selected {

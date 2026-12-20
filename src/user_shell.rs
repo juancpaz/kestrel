@@ -1152,6 +1152,8 @@ shell_task:
     ecall
     li t0, 3
     bne a0, t0, .Lsh_i2c_error
+    andi t0, a1, 1
+    bnez t0, .Lsh_i2c_controller_error
 .if {word_bytes} == 8
     sd a1, 384(s2)
     sd a2, 392(s2)
@@ -1205,6 +1207,21 @@ shell_task:
     j .Lsh_done
 .Lsh_i2c_error:
     la a0, .Lsh_i2c_error_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_i2c_controller_error:
+    mv s6, a3
+    li t0, {i2c_timeout}
+    beq a2, t0, .Lsh_i2c_timeout
+    la a0, .Lsh_i2c_abort_text
+    j .Lsh_i2c_report_controller_error
+.Lsh_i2c_timeout:
+    la a0, .Lsh_i2c_timeout_text
+.Lsh_i2c_report_controller_error:
+    jal ra, .Lsh_puts
+    mv a0, s6
+    jal ra, .Lsh_hex_byte
+    la a0, .Lsh_newline_text
     jal ra, .Lsh_puts
     j .Lsh_done
 .Lsh_sysinfo:
@@ -2329,6 +2346,8 @@ fault_task:
 .Lsh_i2c_address_prefix: .asciz "0x"
 .Lsh_i2c_empty_text: .asciz "No I2C devices found\r\n"
 .Lsh_i2c_error_text: .asciz "i2c scan failed\r\n"
+.Lsh_i2c_timeout_text: .asciz "i2c scan failed: controller timeout at 0x"
+.Lsh_i2c_abort_text: .asciz "i2c scan failed: controller abort at 0x"
 .Lsh_before_text: .asciz "before 0x"
 .Lsh_after_text: .asciz "after  0x"
 .Lsh_ps_header: .asciz "ID STATE HART PRIORITY(hex) TICKS(hex)\r\n"
@@ -2444,6 +2463,7 @@ fault_task:
     worker_stop = const crate::user_gpio::CMD_WORKER_STOP,
     worker_spin = const crate::user_gpio::CMD_WORKER_SPIN,
     i2c_scan = const crate::user_i2c::I2C_OP_SCAN,
+    i2c_timeout = const crate::user_i2c::I2C_TIMEOUT,
     gpio_set_high = const crate::user_gpio::CMD_GPIO_SET_HIGH,
     gpio_set_low = const crate::user_gpio::CMD_GPIO_SET_LOW,
     gpio_toggle = const crate::user_gpio::CMD_GPIO_TOGGLE,

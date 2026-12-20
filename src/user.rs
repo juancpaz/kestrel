@@ -70,6 +70,11 @@ run_saved_context:
     csrw mepc, t1
     li t1, 0x1800
     csrc mstatus, t1
+    # RP2350-E7 requires MIE to remain enabled even in U-mode.
+    .if {rp2350}
+    li t1, 0x80
+    csrs mstatus, t1
+    .endif
     REG_LOAD ra, 1, t0
     REG_LOAD gp, 3, t0
     REG_LOAD tp, 4, t0
@@ -163,6 +168,7 @@ task_beta:
     sys_exit = const SYS_EXIT,
     sys_yield = const SYS_YIELD,
     user_frame = const 16 * core::mem::size_of::<usize>(),
+    rp2350 = const cfg!(feature = "platform-rp2350") as usize,
 );
 
 #[cfg(test)]
@@ -726,15 +732,17 @@ pub fn run(entry: usize) -> UserResult {
     let code_end = addr_of!(_user_code_end) as usize;
     let data_start = addr_of_mut!(_user_data_start);
     let user_sp = addr_of!(_user_end) as usize;
+    let (task_start, task_end) = crate::pmp::task_range(0);
     assert!(entry >= start && entry < code_end && entry.is_multiple_of(2));
     assert!(user_sp.is_multiple_of(16));
-    assert_eq!(data_start as usize, code_end);
+    assert_eq!(data_start as usize, task_start);
+    assert_eq!(user_sp, task_end);
     crate::trap::assert_ready();
     crate::pmp::activate(0, None);
     // SAFETY: The linker reserves this task's data region, and the checked
     // entry, stack alignment, trap vector, and PMP configuration permit entry.
     unsafe {
-        write_bytes(data_start, 0, user_sp - code_end);
+        write_bytes(data_start, 0, task_end - task_start);
         run_context(entry, user_sp)
     }
 }
@@ -762,6 +770,10 @@ pub unsafe extern "C" fn enter_user_mode(entry: usize, user_sp: usize) -> ! {
             "csrw mepc, a0",
             "li t0, 0x1800",
             "csrc mstatus, t0",
+            ".if {rp2350}",
+            "li t0, 0x80",
+            "csrs mstatus, t0",
+            ".endif",
             "mv sp, a1",
             "mv ra, zero",
             "mv gp, zero",
@@ -794,6 +806,7 @@ pub unsafe extern "C" fn enter_user_mode(entry: usize, user_sp: usize) -> ! {
             "mv t5, zero",
             "mv t6, zero",
             "mret",
+            rp2350 = const cfg!(feature = "platform-rp2350") as usize,
             in("a0") entry,
             in("a1") user_sp,
             options(noreturn)

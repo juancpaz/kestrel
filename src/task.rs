@@ -39,7 +39,7 @@ impl MmioRegion {
 
     pub const GPIO: Self = Self {
         start: 0xd000_0000,
-        size: 32,
+        size: 64,
     };
     pub const I2C: Self = Self {
         start: 0x4009_0000,

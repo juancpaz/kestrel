@@ -12,12 +12,18 @@ peripheral and SIO entries. A lower-numbered dynamically configured catch-all
 deny entry must override those defaults, except where an explicit user code,
 private RAM or UART/GPIO/I2C MMIO grant has higher priority. The full UART register
 window needed by the PL011 driver is granted exclusively to the server. The
-aligned 32-byte SIO GPIO output window at `0xd0000000` is granted RW/NX only to
+aligned 64-byte SIO GPIO output window at `0xd0000000` is granted RW/NX only to
 `gpio_server`; its code writes only GP25's bit in the set/clear/xor aliases.
 The aligned 4 KiB `0x40090000` I2C0 block is granted RW/NX only to
 `i2c_server`. The shell receives neither GPIO nor I2C MMIO.
 `IO_BANK0` and `PADS_BANK0` are configured by M-mode platform initialization,
 not mapped to U-mode.
+
+The initial user demo uses task 0's private region as returned by the
+platform's `pmp::task_range(0)`. Its data start and stack end must match that
+region, and initialization clears only that region. On RP2350, kernel BSS
+and kernel stacks separate user code from private user data; those sections
+must not be cleared when preparing the user demo.
 
 **REQ-PMP-001.**
 `src/linker.ld` places the image at `0x80000000`. Boundaries below refer to
@@ -61,6 +67,12 @@ U-mode. Addresses in `pmpaddr` are encoded with the architectural `>> 2`;
 RV64 configures these entries through `pmpcfg0`, and RV32 through `pmpcfg0`
 and `pmpcfg1`. RP2350 instead uses NAPOT entries 0, 1 and 2 for code, private RAM and one
 optional UART, GPIO or I2C MMIO grant, followed by catch-all deny in entry 3.
+RP2350-E6 swaps the read and execute permission bits: RW/NX therefore uses
+configuration byte `0x1e`, while RX remains `0x1d`. NAPOT encodings retain
+their low two one bits for the 32-byte granule. CSR verification normalizes
+those two bits in active NAPOT address readback, because the RP2350-era
+Hazard3 read path clears them even though the internal match address retains
+them. All remaining address bits and the full configuration must match exactly.
 
 **REQ-SMP-003.**
 PMP CSRs are hart-local. Before either hart enters or resumes a U-mode task,
@@ -80,7 +92,7 @@ layout are independently installed and verified on that hart.
 size, be aligned to its size, not overflow, and not overlap another task's
 grant. A task has at most one grant. QEMU requires at least eight bytes and an
 end at or below `_text_start`; RP2350 permits only the 128-byte UART0 window,
-the aligned 32-byte SIO GPIO output window, or the aligned 4 KiB I2C0 window.
+the aligned 64-byte SIO GPIO output window, or the aligned 4 KiB I2C0 window.
 The GPIO window is exclusive to task 3 (`gpio_server`), and the I2C0 window
 is exclusive to task 5 (`i2c_server`); no other task receives those mappings.
 
@@ -157,5 +169,7 @@ M-mode-only platform controls and are never granted to U-mode tasks:
 
 Initialization disables the watchdog while programming the tick source,
 reset selection, and load value, then enables it. A 2000 ms timeout fits the
-24-bit load counter. Kicks reload the configured timeout; panic reset uses the
-watchdog's software trigger bit after diagnostics have been written.
+24-bit load counter. Kicks reload the configured timeout during interactive
+scheduling; U-mode receives no watchdog access. Panic disables
+the watchdog before printing and halts instead of requesting a software-triggered
+reset.

@@ -218,6 +218,14 @@ finite and timer-preemptible.
 
 ## User-space GPIO driver
 
+On RP2350, the GPIO server uses SIO `GPIO_OUT_SET` at offset `0x18`,
+`GPIO_OUT_CLR` at `0x20`, and `GPIO_OUT_XOR` at `0x28`, writing only GP25's
+bit. Its exclusive 64-byte NAPOT grant covers these aliases; the unavoidable
+aligned window also contains output-enable registers. The shell receives no
+GPIO MMIO grant.
+M-mode sets `ACCESSCTRL.GPIO_NSMASK0[25]` while preserving the other GPIO
+mask bits, so U-mode's Non-secure SIO writes can reach GP25.
+
 **REQ-DRV-001.** Normal boot starts `gpio_server` as task 3 in U-mode. It
 accepts synchronous IPC only from clients authorized by its CSpace. On
 `platform-rp2350`, only this task receives the dedicated RW, non-executable
@@ -240,11 +248,16 @@ dedicated private stack/data slot. On RP2350, only this task receives a
 read/write, non-executable NAPOT mapping of the aligned 4 KiB I2C0 block at
 `0x40090000`; no other task, including `kestrel-sh`, receives this MMIO
 mapping. M-mode releases I2C0 from reset and selects I2C0 on GP4 SDA and GP5
-SCL with input and internal pull-up enabled. Suitable external pull-ups are
+SCL with input and internal pull-up enabled. M-mode grants both cores secure
+privileged and non-secure privileged/unprivileged access to I2C0 through
+ACCESSCTRL, in addition to the task-specific PMP grant. Suitable external pull-ups are
 still required for reliable physical operation. The server configures
-Standard Mode at 100 kHz and performs bounded write-address probes, including
-a finite controller timeout for each address. An absent or wedged device
-cannot hold the server indefinitely. QEMU grants no I2C MMIO and the server
+Standard Mode and performs bounded write probes (a zero data byte followed by
+STOP), including finite waits for controller enable/disable and transaction
+completion. NACK is distinct from a timeout or controller abort. The scan stops
+and reports an error on timeout or controller abort; it does not report a wedged
+bus as an empty one. Individual MMIO accesses and IPC scheduling must still
+make progress. QEMU grants no I2C MMIO and the server
 uses a deterministic model that ACKs only `0x3C` (SSD1306 reference) and
 `0x68` (MPU-6050 reference).
 
@@ -255,13 +268,17 @@ are rejected. `I2C_OP_SCAN` probes that bounded range and returns a 16-byte
 address bitmap. Address `a` is represented by bit `a % 8` in byte `a / 8`,
 least-significant bit first. The bitmap is packed into the four native IPC
 payload words in little-endian byte order; unused bytes on RV64 are zero.
+A scan failure instead sets reserved address bit zero and includes an error
+code and failing address; the shell emits a diagnostic after receiving it.
 Unknown operations, invalid addresses and unauthorized senders are rejected
 without accessing I2C hardware.
 
 ## Platform boundary
 
-The RP2350 port is build-checked but has not been validated on physical
-hardware. The requirements below are not evidence of board operation.
+The user has reported successful Pico 2 boot, dual-hart scheduling and timer
+accounting, interactive watchdog operation for over two minutes, GP25 LED
+control, and a nonblocking I2C scan. These observations do not establish all
+hardware behavior or validate subsequent changes.
 
 **REQ-PLAT-001.** Cargo selects exactly one board: the default `platform-qemu`
 or `platform-rp2350`, the latter requiring the RV32 target. The RP2350
@@ -276,8 +293,8 @@ kernel. The UART server uses UART0 PL011 at `0x40070000`. The 64-bit machine
 timer is in the secure SIO at `0xd0000000`. UART0 uses physical interrupt 33;
 notification masks retain physical IRQ numbers. Platform initialization
 disables isolation on the GP25 pad in `PADS_BANK0`, selects SIO in
-`IO_BANK0`, enables GP25 output in SIO and initializes it low. Unsupported
-interrupt sources must be rejected.
+`IO_BANK0`, sets GP25 output low, and enables GP25 output in SIO.
+Unsupported interrupt sources must be rejected.
 
 **REQ-PLAT-003.** `make build-rp2350` builds an RV32 Pico 2 image and produces
 a UF2 with the RP2350 RISC-V family identifier. `make check-rp2350`, Clippy and
@@ -294,12 +311,35 @@ After the primary hart has initialized shared scheduler state, the BSP starts
 Hazard3 Core 1 through the SIO multicore FIFO (`FIFO_ST`, `FIFO_WR`, and
 `FIFO_RD` at `0xd0000050..0xd000005c`). It sends the boot ROM sequence
 `0, 0, 1, vector_table, sp_core1, entry_core1`; after every word it issues
-`SEV` and waits for the matching FIFO echo. FIFO polling has a deterministic
-finite bound. A missing FIFO response leaves Core 1 inactive and does not
-block primary-hart scheduling indefinitely. The entry is `_start_secondary`.
+`SEV` and waits for the matching FIFO echo. Before each zero word, it drains
+the RX FIFO and issues `SEV`, matching the SDK's ROM resynchronization.
+An incorrect echo restarts the sequence; retries are limited to 48 word exchanges.
+FIFO polling and draining have deterministic finite bounds. Missing responses
+or exhausted retries report the failed step and FIFO status. A failed handshake
+leaves Core 1 inactive and does not block primary-hart scheduling indefinitely.
+The handshake also has a shared 250 ms deadline measured by MTIME, alongside
+the iteration bounds. Failure records identify the phase; successful startup
+prints only `[SMP] core1 online`. These bounds assume MMIO accesses, interrupt
+handlers, and polling UART diagnostic output themselves make progress.
+The entry is `_start_secondary`.
 Core 1 initializes its own stack, `gp`, `mscratch` exception stack, machine
 timer comparator, interrupt enables, and NAPOT-32B PMP CSRs in M-mode before
 registering its `PerCpu` state and joining the shared scheduler.
+
+RP2350 launches the four-byte-aligned `_start_secondary`, first disabling
+inherited interrupts and executing `fence.i`. Core 1 waits on a bounded RAM
+handshake until Core 0 has received the final ROM FIFO echo, avoiding concurrent
+secondary initialization during the ROM exchange. After initialization, Core 1
+signals readiness and waits for Core 0 to release it into scheduling. Both
+handshake waits are bounded.
+Core 1 installs its per-hart quantum deadline while global interrupts are
+disabled, then enables MTIE/MSIE and MIE. `MTIME` is shared; `MTIMECMP` and
+its interrupt are core-local despite using the same SIO offsets on each hart.
+Core 1 signals readiness after initializing its timer. Core 0 prints the online
+record before releasing Core 1, which marks itself active and enters `run_hart`.
+Core 1 joins via `run_secondary`; only Core 0 calls `run_smp` and initializes
+the shared task set. RP2350 suppresses first-task UART records on both harts.
+Successful completion enables both harts to schedule tasks.
 
 **REQ-ARCH-002.**
 `src/platform/mod.rs` selects `QemuVirt` or `Rp2350` as `Platform` and defines
@@ -312,7 +352,7 @@ the static `PlatformHal` interface:
 | `timer_now_ticks`, `timer_deadline_ticks`, `timer_set_next_ticks`, `timer_freq_hz` | Read time and comparator, program the next deadline, and report frequency; ticks and deadlines are `u64`. |
 | `irq_init`, `irq_enable`, `irq_claim`, `irq_complete` | Initialize and control external interrupt sources, claim an optional source, and complete it. |
 | `watchdog_init(timeout_ms)`, `watchdog_kick` | Arm the platform watchdog with a bounded timeout and reload it while the primary hart makes healthy scheduler progress. QEMU implements both as no-ops. |
-| `watchdog_reboot` | Request a controlled platform reset after panic diagnostics; QEMU halts in `wfi`. |
+| `watchdog_reboot` | Request a controlled platform reset; QEMU halts in `wfi`. |
 | `shutdown_ok`, `shutdown_fail(NonZeroU8)` | Terminate successfully or with a nonzero failure code; neither returns. |
 
 QEMU `virt` uses a 10 MHz CLINT, per-hart machine timer/software-interrupt
@@ -324,6 +364,14 @@ the platform. A different board requires compatible architecture, memory
 layout, PMP, and user-driver arrangements as well as a HAL.
 
 **REQ-RP2350-003.**
+The shared RP2350 machine timer is explicitly enabled with
+`MTIME_CTRL.EN=1` and `FULLSPEED=1`, without debug-halt pauses. It runs directly
+from the configured 12 MHz `clk_sys`; the reported timer frequency is therefore
+12 MHz, independent of the unconfigured processor tick generators.
+Each hart programs its core-local `MTIMECMP` before enabling `mie.MTIE`.
+Both initial and saved-context U-mode entry set `mstatus.MPIE` before `mret`
+on RP2350, ensuring `mstatus.MIE=1` in U-mode as required by RP2350-E7.
+
 `platform-rp2350` configures the RP2350 watchdog in M-mode during early
 initialization with a bounded 2000 ms timeout. The watchdog tick is derived
 from the 12 MHz reference clock and runs at 1 MHz; the platform configures
@@ -331,17 +379,21 @@ watchdog reset selection to reset the chip while retaining the oscillators.
 Hart 0 reloads the watchdog from its scheduler timer path and while idling, so
 normal task execution and sleeping do not cause a reset. A stalled kernel or
 disabled timer progress is recovered by the watchdog. `platform-qemu` provides
-safe no-op initialization and kick operations. A panic explicitly triggers
-the RP2350 watchdog reset after emitting diagnostics.
+safe no-op initialization and kick operations. The watchdog remains enabled
+during interactive scheduling. The primary hart reports WATCHDOG_REASON only
+when it indicates a watchdog reset (bit 0: timer expiry, bit 1: software trigger).
+An RP2350 panic disables the watchdog before emitting diagnostics.
 
 **REQ-SAFETY-001.**
 The M-mode panic handler emits
 `[PANIC] hart=<id> mcause=<hex> mepc=<hex> mtval=<hex>` directly through the
-platform's polling UART, without formatting frameworks, heap allocation,
-kernel locks, or scheduler state. An atomic one-writer guard prevents two
+platform's polling UART, without heap allocation, kernel locks, or scheduler
+state. An atomic one-writer guard prevents two
 harts from interleaving panic records; a second panicking hart halts without
-writing. RP2350 forces a watchdog reset after the record, while QEMU remains
-halted in `wfi`. UART hardware failure can still prevent a complete record.
+writing. The handler also emits the Rust panic message and location, then remains
+halted in `wfi` on both platforms.
+The CSR values may be stale for a Rust assertion rather than a hardware trap.
+UART hardware failure can still prevent a complete record.
 
 ## Native word width
 

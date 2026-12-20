@@ -286,6 +286,13 @@ fn run_demo() -> ! {
         CapRights::SEND.union(CapRights::RECV),
     );
 
+    #[cfg(feature = "platform-rp2350")]
+    {
+        let reason = Platform::watchdog_reason();
+        if reason & 0x3 != 0 {
+            println!("[WD] reason={:#x}", reason);
+        }
+    }
     scheduler::run_smp(&[
         task::TaskSpec {
             entry: user_uart::uart_server_task as *const () as usize,
@@ -1142,13 +1149,34 @@ mod tests {
     }
 
     #[test_case]
+    fn i2c_server_reports_errors_and_continues() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+        let mut client = ipc_spec(crate::user_i2c::i2c_error_test_client, 9);
+        client.cspace = CSpace::EMPTY;
+        client.cspace.slots[0] = Capability::new(
+            CapObject::TaskEndpoint(1),
+            CapRights::SEND.union(CapRights::RECV),
+        );
+        let mut server = ipc_spec(crate::user_i2c::i2c_server_task, 1);
+        server.cspace = CSpace::EMPTY;
+        server.cspace.slots[1] = Capability::new(
+            CapObject::TaskEndpoint(0),
+            CapRights::SEND.union(CapRights::RECV),
+        );
+        let report = crate::scheduler::run(&[client, server]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
+    }
+
+    #[test_case]
     fn user_gpio_mmio_is_denied_without_grant() {
         let report = crate::scheduler::run(&[ipc_spec(crate::user_gpio::gpio_mmio_write_probe, 1)]);
         assert_eq!(
             report.tasks[0].unwrap().result,
             Some(crate::task::TaskResult {
                 cause: 7,
-                detail: crate::task::MmioRegion::GPIO.start + 0x14
+                detail: crate::task::MmioRegion::GPIO.start + 0x18
             })
         );
     }

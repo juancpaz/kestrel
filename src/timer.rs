@@ -60,6 +60,10 @@ pub fn init() {
 
 pub fn init_hart(hart: usize) {
     schedule_after(hart, Platform::timer_freq_hz() / 2);
+    enable_hart_interrupts();
+}
+
+pub fn enable_hart_interrupts() {
     // SAFETY: The timer and per-hart trap vector are initialized before
     // enabling these M-mode interrupt bits on the current hart.
     unsafe {

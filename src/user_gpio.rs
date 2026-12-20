@@ -53,21 +53,21 @@ gpio_server_task:
     li s1, 1
     .if {rp2350}
     li t0, {gpio_mask}
-    sw t0, 0x14(s2)
+    sw t0, 0x18(s2)
     .endif
     j .Lgpio_reply
 .Lgpio_low:
     li s1, 0
     .if {rp2350}
     li t0, {gpio_mask}
-    sw t0, 0x18(s2)
+    sw t0, 0x20(s2)
     .endif
     j .Lgpio_reply
 .Lgpio_toggle:
     xori s1, s1, 1
     .if {rp2350}
     li t0, {gpio_mask}
-    sw t0, 0x1c(s2)
+    sw t0, 0x28(s2)
     .endif
 .Lgpio_reply:
     mv a0, s0
@@ -246,7 +246,7 @@ gpio_unauthorized_sender:
 gpio_mmio_write_probe:
     li t0, {sio_base}
     li t1, {gpio_mask}
-    sw t1, 0x14(t0)
+    sw t1, 0x18(t0)
     li a0, 1
     li a7, {sys_exit}
     ecall

@@ -62,6 +62,7 @@ pub trait PlatformHal {
     fn irq_complete(irq: u32);
     fn watchdog_init(timeout_ms: u32);
     fn watchdog_kick();
+    #[allow(dead_code)]
     fn watchdog_reboot() -> !;
     fn boot_select() -> Result<(), BootSelectError>;
     fn shutdown_ok() -> !;
