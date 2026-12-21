@@ -154,13 +154,21 @@ i2c_server_task:
     bnez t2, .Li2c_enable_wait
     j .Li2c_timeout
 .Li2c_enabled:
-    li t0, 0x200
+    li t0, 0x300
     sw t0, 0x10(s7)
     li t2, {probe_timeout}
+    li t3, 0
 .Li2c_probe_wait:
     lw t0, 0x34(s7)
     andi t0, t0, 0x40
     bnez t0, .Li2c_probe_abort
+    bnez t3, .Li2c_check_stop
+    lw t0, 0x70(s7)
+    andi t0, t0, 0x08
+    beqz t0, .Li2c_probe_again
+    lw t0, 0x10(s7)
+    li t3, 1
+.Li2c_check_stop:
     lw t0, 0x34(s7)
     andi t0, t0, 0x200
     bnez t0, .Li2c_probe_ack
@@ -275,6 +283,37 @@ i2c_error_test_client:
     ecall
     bnez a0, .Li2c_fail
     bnez a1, .Li2c_fail
+    li s1, 0x07
+.Li2c_test_reserved:
+    li a0, 0
+    li a1, {probe}
+    mv a2, s1
+    li a7, {sys_send}
+    ecall
+    bnez a0, .Li2c_fail
+    li a0, 0
+    li a7, {sys_recv}
+    ecall
+    bnez a0, .Li2c_fail
+    li t0, {invalid}
+    bne a1, t0, .Li2c_fail
+    li t0, 0x07
+    bne s1, t0, .Li2c_test_nack
+    li s1, 0x78
+    j .Li2c_test_reserved
+.Li2c_test_nack:
+    li a0, 0
+    li a1, {probe}
+    li a2, 0x08
+    li a7, {sys_send}
+    ecall
+    bnez a0, .Li2c_fail
+    li a0, 0
+    li a7, {sys_recv}
+    ecall
+    bnez a0, .Li2c_fail
+    li t0, 1
+    bne a1, t0, .Li2c_fail
     j .Li2c_exit
     .endif
     .option pop

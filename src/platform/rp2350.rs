@@ -20,6 +20,7 @@ const GPIO4_CTRL: usize = 0x4002_8024;
 const GPIO5_CTRL: usize = 0x4002_802c;
 const GPIO4_PAD: usize = 0x4003_8014;
 const GPIO5_PAD: usize = 0x4003_8018;
+const I2C_PAD_CONFIG: u32 = (1 << 6) | (1 << 3);
 const GPIO25_MASK: u32 = 1 << 25;
 const GPIO_NSMASK0: usize = 0x4006_000c;
 const MTIME_CTRL: usize = SIO + 0x1a4;
@@ -331,8 +332,8 @@ impl PlatformHal for Rp2350 {
         let uart_reset_bit = 1 << 26;
         write32(RESETS + 0x3000, uart_reset_bit);
         while read32(RESETS + 8) & uart_reset_bit != uart_reset_bit {}
-        write32(GPIO4_PAD, (1 << 6) | (1 << 3));
-        write32(GPIO5_PAD, (1 << 6) | (1 << 3));
+        write32(GPIO4_PAD, I2C_PAD_CONFIG);
+        write32(GPIO5_PAD, I2C_PAD_CONFIG);
         write32(GPIO4_CTRL, 3);
         write32(GPIO5_CTRL, 3);
         write32(0x4002_8004, 2);

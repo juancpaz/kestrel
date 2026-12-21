@@ -248,13 +248,16 @@ dedicated private stack/data slot. On RP2350, only this task receives a
 read/write, non-executable NAPOT mapping of the aligned 4 KiB I2C0 block at
 `0x40090000`; no other task, including `kestrel-sh`, receives this MMIO
 mapping. M-mode releases I2C0 from reset and selects I2C0 on GP4 SDA and GP5
-SCL with input and internal pull-up enabled. M-mode grants both cores secure
+SCL with input and internal pull-up enabled, pull-down and output-disable
+cleared. M-mode grants both cores secure
 privileged and non-secure privileged/unprivileged access to I2C0 through
 ACCESSCTRL, in addition to the task-specific PMP grant. Suitable external pull-ups are
 still required for reliable physical operation. The server configures
-Standard Mode and performs bounded write probes (a zero data byte followed by
-STOP), including finite waits for controller enable/disable and transaction
-completion. NACK is distinct from a timeout or controller abort. The scan stops
+Standard Mode and performs bounded single-byte read probes followed by STOP,
+discarding the received byte without writing data to the device. Reads can
+still have device-specific side effects. The server waits finitely for
+controller enable/disable and transaction completion. An address NACK is
+distinct from a timeout or other controller abort. The scan stops
 and reports an error on timeout or controller abort; it does not report a wedged
 bus as an empty one. Individual MMIO accesses and IPC scheduling must still
 make progress. QEMU grants no I2C MMIO and the server
