@@ -593,6 +593,22 @@ mod tests {
     }
 
     #[test_case]
+    fn send_timeout_expires_without_delivery() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+
+        let mut sender = ipc_spec(crate::user::user_send_timeout, 9);
+        sender.cspace = CSpace::EMPTY;
+        sender.cspace.slots[0] = Capability::new(CapObject::TaskEndpoint(1), CapRights::SEND);
+        let mut receiver = ipc_spec(crate::user::user_send_timeout_receiver, 1);
+        receiver.cspace = CSpace::EMPTY;
+        receiver.cspace.slots[0] = Capability::new(CapObject::TaskEndpoint(0), CapRights::RECV);
+        let report = crate::scheduler::run(&[sender, receiver]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[1]);
+    }
+
+    #[test_case]
     fn scheduler_sleep_zero_yields_without_blocking() {
         let report = crate::scheduler::run(&[
             crate::task::TaskSpec {

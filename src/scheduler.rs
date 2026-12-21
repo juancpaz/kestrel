@@ -120,7 +120,7 @@ impl Scheduler {
                 continue;
             }
             match task.waiting {
-                Some(Wait::ReceiveTimeout { .. }) => {
+                Some(Wait::ReceiveTimeout { .. } | Wait::Send { .. }) => {
                     task.context.registers[10] = crate::ipc::TIMED_OUT;
                 }
                 Some(Wait::Sleep | Wait::Budget) => {}
@@ -511,6 +511,7 @@ pub fn task_info(frame: &mut TrapFrame) -> bool {
         // disabled and write_unaligned permits any byte address.
         unsafe { (address as *mut crate::task::TaskSnapshot).write_unaligned(snapshot) };
         frame.registers[10] = crate::ipc::OK;
+        frame.registers[11] = hart;
         true
     })
 }
@@ -1107,6 +1108,53 @@ pub fn receive_timeout(frame: &mut TrapFrame, mepc: usize) {
             crate::ipc::Action::Continue { .. } => {}
             crate::ipc::Action::Block(_) => {
                 unreachable!("receive returned an unexpected wait kind")
+            }
+        }
+    });
+}
+
+pub fn send_timeout(frame: &mut TrapFrame, mepc: usize) {
+    let hart = cpu::hart_id();
+    with_state(|state| {
+        let current = current_task(hart);
+        let timeout_ms = frame.registers[15];
+        let deadline = if timeout_ms == 0 {
+            None
+        } else {
+            match sleep_deadline(
+                crate::timer::time(),
+                timeout_ms,
+                crate::timer::timer_freq_hz(),
+            ) {
+                Some(deadline) => Some(deadline),
+                None => {
+                    frame.registers[10] = crate::ipc::INVALID;
+                    return;
+                }
+            }
+        };
+        match crate::ipc::send(&mut state.tasks, current, frame) {
+            crate::ipc::Action::Block(Wait::Send { .. }) if timeout_ms == 0 => {
+                frame.registers[10] = crate::ipc::TIMED_OUT;
+            }
+            crate::ipc::Action::Block(wait @ Wait::Send { .. }) => {
+                state.tasks[current].as_mut().unwrap().ticks_used_in_quantum = 0;
+                state.save_current(hart, frame, mepc, TaskState::Blocked, Some(wait));
+                state.tasks[current].as_mut().unwrap().wake_deadline_ticks = deadline;
+                notify_hart_if_needed(state, hart);
+                state.switch(hart, frame, current, SwitchReason::Block);
+            }
+            crate::ipc::Action::Continue { woken: Some(woken) }
+                if state.tasks[woken].unwrap().priority
+                    > state.tasks[current].unwrap().priority =>
+            {
+                state.save_current(hart, frame, mepc, TaskState::Ready, None);
+                notify_hart_if_needed(state, hart);
+                state.switch(hart, frame, current, SwitchReason::Wake);
+            }
+            crate::ipc::Action::Continue { .. } => {}
+            crate::ipc::Action::Block(_) => {
+                unreachable!("send returned an unexpected wait kind")
             }
         }
     });

@@ -92,6 +92,20 @@ empty-bus message. The shell has no I2C MMIO mapping and does not access
 controller registers. The command returns to the prompt after the server's
 bounded scan completes.
 
+**REQ-SHELL-012.** `bench ipc [N]` measures N synchronous shell/worker
+request-reply exchanges, using hardware timer ticks and the frequency reported
+by `SYS_SYSINFO`; it reports completed exchanges, elapsed microseconds, mean
+round-trip microseconds and sequence errors. `stress smp [N]` makes the same
+isolated tasks perform bounded CPU work and yields on each exchange, reports
+per-task completed iterations, errors and timeouts, and samples the hart
+assignments of both tasks in one locked snapshot. The test only reports success
+when both tasks have been observed running simultaneously on different harts
+and no errors or timeouts occurred. Both commands
+default to 1000 and 2000 iterations respectively, accept 1..=5000, use bounded
+IPC waits, retain the LED blink configuration (which may be delayed during
+the command), and return to the prompt on errors. Hardware
+execution and stack integrity cannot be inferred solely from QEMU results.
+
 **REQ-SHELL-007.** On startup the shell prints the compact banner
 `Kestrel Microkernel v0.1.0 | RISC-V SMP | PMP Isolation`. `help` presents a
 two-column `COMANDO`/`DESCRIPCIÓN` table with a fixed 30-character command

@@ -17,6 +17,7 @@ pub const SYS_CAP_INFO: usize = 14;
 pub const SYS_PMP_INFO: usize = 15;
 pub const SYS_BOOTSEL: usize = 16;
 pub const SYS_RECV_TIMEOUT: usize = 17;
+pub const SYS_SEND_TIMEOUT: usize = 18;
 
 xlen_global_asm!(
     r#"
@@ -627,6 +628,56 @@ user_receive_timeout:
     bne a0, t0, .Linfo_failure
     li a0, 0
     j .Linfo_exit
+
+    .global user_send_timeout
+user_send_timeout:
+    li a0, 0
+    li a1, 0x55
+    li a5, 0
+    li a7, {sys_send_timeout}
+    ecall
+    li t0, -9
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    li a1, 0x55
+    li a5, 1
+    li a7, {sys_send_timeout}
+    ecall
+    li t0, -9
+    bne a0, t0, .Linfo_failure
+    li a0, 1
+    li a5, 0
+    li a7, {sys_send_timeout}
+    ecall
+    li t0, -7
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    li a5, -1
+    li a7, {sys_send_timeout}
+    ecall
+    li t0, -1
+    bne a0, t0, .Linfo_failure
+    li a0, 10
+    li a7, {sys_sleep_ms}
+    ecall
+    bnez a0, .Linfo_failure
+    li a0, 0
+    j .Linfo_exit
+
+    .global user_send_timeout_receiver
+user_send_timeout_receiver:
+    li a0, 3
+    li a7, {sys_sleep_ms}
+    ecall
+    bnez a0, .Linfo_failure
+    li a0, 0
+    li a1, 0
+    li a7, {sys_recv_timeout}
+    ecall
+    li t0, -9
+    bne a0, t0, .Linfo_failure
+    li a0, 0
+    j .Linfo_exit
 .Linfo_failure:
     li a0, 1
 .Linfo_exit:
@@ -645,6 +696,7 @@ user_receive_timeout:
     sys_pmp_info = const SYS_PMP_INFO,
     sys_bootsel = const SYS_BOOTSEL,
     sys_recv_timeout = const SYS_RECV_TIMEOUT,
+    sys_send_timeout = const SYS_SEND_TIMEOUT,
     max_tasks = const crate::task::MAX_TASKS,
     uart_base = const crate::task::MmioRegion::UART.start,
     task_stack_offset = const crate::pmp::TASK_MEMORY_SIZE - 16,
@@ -725,6 +777,10 @@ extern "C" {
     pub fn user_diagnostics_target_validation();
     #[cfg(test)]
     pub fn user_receive_timeout();
+    #[cfg(test)]
+    pub fn user_send_timeout();
+    #[cfg(test)]
+    pub fn user_send_timeout_receiver();
 }
 
 pub fn run(entry: usize) -> UserResult {

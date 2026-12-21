@@ -118,6 +118,18 @@ command_help_table!(
         r#"i2c scan\r\n"#
     ),
     (
+        "bench",
+        "bench ipc [N]",
+        "Measures synchronous IPC round trips.",
+        r#"bench ipc 1000\r\n"#
+    ),
+    (
+        "stress",
+        "stress smp [N]",
+        "Exercises IPC, CPU work and scheduling.",
+        r#"stress smp 2000\r\n"#
+    ),
+    (
         "bootsel",
         "bootsel",
         "Solicita SYS_BOOTSEL; QEMU responde ERR_UNSUPPORTED.",
@@ -126,7 +138,7 @@ command_help_table!(
 );
 
 const _: () = {
-    assert!(COMMAND_HELP.len() == 15);
+    assert!(COMMAND_HELP.len() == 17);
     let mut index = 0;
     while index < COMMAND_HELP.len() {
         assert!(!COMMAND_HELP[index].name.is_empty());
@@ -521,6 +533,22 @@ shell_task:
     j .Lsh_help_detailed
 .Lsh_help_no_match:
     mv a0, s0
+    la a1, .Lsh_bench_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_bench_default
+    mv a0, s0
+    la a1, .Lsh_bench_prefix
+    jal ra, .Lsh_starts_with
+    bnez a0, .Lsh_bench_parse
+    mv a0, s0
+    la a1, .Lsh_stress_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_stress_default
+    mv a0, s0
+    la a1, .Lsh_stress_prefix
+    jal ra, .Lsh_starts_with
+    bnez a0, .Lsh_stress_parse
+    mv a0, s0
     la a1, .Lsh_clear_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_clear
@@ -714,6 +742,172 @@ shell_task:
     j .Lsh_done
 .Lsh_unknown:
     la a0, .Lsh_unknown_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_bench_default:
+    li s4, 1000
+    li s9, 0
+    j .Lsh_exchange_start
+.Lsh_stress_default:
+    li s4, 2000
+    li s9, 1
+    j .Lsh_exchange_start
+.Lsh_bench_parse:
+    li s9, 0
+    addi a0, s0, 10
+    j .Lsh_exchange_parse
+.Lsh_stress_parse:
+    li s9, 1
+    addi a0, s0, 11
+.Lsh_exchange_parse:
+    jal ra, .Lsh_parse_decimal
+    beqz a0, .Lsh_exchange_usage
+    lbu t0, 0(a2)
+    bnez t0, .Lsh_exchange_usage
+    beqz a1, .Lsh_exchange_usage
+    li t0, 5000
+    bgtu a1, t0, .Lsh_exchange_usage
+    mv s4, a1
+    j .Lsh_exchange_start
+.Lsh_exchange_usage:
+    la a0, .Lsh_exchange_usage_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_exchange_start:
+    mv a0, s2
+    li a7, {sysinfo}
+    ecall
+    bnez a0, .Lsh_exchange_setup_failure
+    lw t0, 24(s2)
+    sw t0, 176(s2)
+    lw t1, 28(s2)
+    sw t1, 180(s2)
+    or t0, t0, t1
+    beqz t0, .Lsh_exchange_setup_failure
+    li s5, 0
+    li s6, 0
+    li s10, 0
+    li s11, 0
+    sw zero, 196(s2)
+    li s7, {worker_bench}
+    beqz s9, .Lsh_exchange_timing_start
+    li s7, {worker_stress}
+.Lsh_exchange_timing_start:
+    jal ra, .Lsh_get_ticks
+    sw a0, 160(s2)
+    sw a1, 164(s2)
+.Lsh_exchange_loop:
+    bgeu s5, s4, .Lsh_exchange_finish
+    li a0, 7
+    mv a1, s7
+    mv a2, s5
+    li a3, 0
+    li a4, 0
+    li a5, 500
+    li a7, {send_timeout}
+    ecall
+    bnez a0, .Lsh_exchange_ipc_error
+    beqz s9, .Lsh_exchange_receive
+    li t0, 512
+.Lsh_exchange_work:
+    addi t0, t0, -1
+    bnez t0, .Lsh_exchange_work
+    li a7, {yield_sys}
+    ecall
+    li a0, 4
+    addi a1, s2, 320
+    li a2, 5
+    li a7, {task_info}
+    ecall
+    bnez a0, .Lsh_exchange_failure
+    lw t0, 368(s2)
+    li t1, 2
+    bgeu t0, t1, .Lsh_exchange_receive
+    beq a1, t0, .Lsh_exchange_receive
+    li s10, 3
+.Lsh_exchange_receive:
+    li a0, 7
+    li a1, 500
+    li a7, {recv_timeout}
+    ecall
+    li t0, 7
+    bne a0, t0, .Lsh_exchange_ipc_error
+    sw a3, 196(s2)
+    bne a1, s7, .Lsh_exchange_integrity_error
+    bne a2, s5, .Lsh_exchange_integrity_error
+    addi t0, s5, 1
+    bne a3, t0, .Lsh_exchange_integrity_error
+    bnez a4, .Lsh_exchange_integrity_error
+    addi s5, s5, 1
+    j .Lsh_exchange_loop
+.Lsh_exchange_integrity_error:
+    addi s6, s6, 1
+    j .Lsh_exchange_finish
+.Lsh_exchange_ipc_error:
+    li t0, {timed_out}
+    bne a0, t0, .Lsh_exchange_failure
+    addi s11, s11, 1
+    j .Lsh_exchange_finish
+.Lsh_exchange_failure:
+    addi s6, s6, 1
+    j .Lsh_exchange_finish
+.Lsh_exchange_setup_failure:
+    la a0, .Lsh_exchange_bad_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_exchange_finish:
+    jal ra, .Lsh_get_ticks
+    sw a0, 168(s2)
+    sw a1, 172(s2)
+    sw s5, 184(s2)
+    addi a0, s2, 160
+    jal ra, bench_times
+    la a0, .Lsh_exchange_count_text
+    jal ra, .Lsh_puts
+    mv a0, s5
+    jal ra, .Lsh_print_u32
+    la a0, .Lsh_exchange_worker_text
+    jal ra, .Lsh_puts
+    lw a0, 196(s2)
+    jal ra, .Lsh_print_u32
+    la a0, .Lsh_exchange_elapsed_text
+    jal ra, .Lsh_puts
+    lw a0, 188(s2)
+    jal ra, .Lsh_print_u32
+    la a0, .Lsh_exchange_mean_text
+    jal ra, .Lsh_puts
+    lw a0, 192(s2)
+    jal ra, .Lsh_print_u32
+    la a0, .Lsh_exchange_errors_text
+    jal ra, .Lsh_puts
+    mv a0, s6
+    jal ra, .Lsh_print_u32
+    la a0, .Lsh_exchange_timeouts_text
+    jal ra, .Lsh_puts
+    mv a0, s11
+    jal ra, .Lsh_print_u32
+    beqz s9, .Lsh_exchange_status
+    la a0, .Lsh_exchange_harts_text
+    jal ra, .Lsh_puts
+    mv a0, s10
+    jal ra, .Lsh_print_u32
+.Lsh_exchange_status:
+    bnez s6, .Lsh_exchange_bad_status
+    bnez s11, .Lsh_exchange_bad_status
+    bne s5, s4, .Lsh_exchange_bad_status
+    beqz s9, .Lsh_exchange_ok
+    li t0, 3
+    bne s10, t0, .Lsh_exchange_inconclusive
+.Lsh_exchange_ok:
+    la a0, .Lsh_exchange_ok_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_exchange_bad_status:
+    la a0, .Lsh_exchange_bad_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_exchange_inconclusive:
+    la a0, .Lsh_exchange_inconclusive_text
     jal ra, .Lsh_puts
     j .Lsh_done
 .Lsh_clear:
@@ -2099,14 +2293,14 @@ shell_task:
     remu t1, s8, t0
     divu s8, s8, t0
     addi t1, t1, 48
-    addi t2, sp, 16
+    addi t2, sp, 32
     add t2, t2, s9
     sb t1, 0(t2)
     addi s9, s9, 1
     bnez s8, .Lsh_print_u32_digit
 .Lsh_print_u32_next:
     addi s9, s9, -1
-    addi t2, sp, 16
+    addi t2, sp, 32
     add t2, t2, s9
     lbu a0, 0(t2)
     jal ra, .Lsh_putc
@@ -2291,12 +2485,16 @@ fault_task:
 .Lsh_pmp_prefix: .asciz "pmp "
 .Lsh_bootsel_cmd: .asciz "bootsel"
 .Lsh_i2c_scan_cmd: .asciz "i2c scan"
+.Lsh_bench_cmd: .asciz "bench ipc"
+.Lsh_bench_prefix: .asciz "bench ipc "
+.Lsh_stress_cmd: .asciz "stress smp"
+.Lsh_stress_prefix: .asciz "stress smp "
 .Lsh_sleep_cmd: .asciz "sleep"
 .Lsh_sleep_prefix: .asciz "sleep "
 .Lsh_help_header: .asciz "COMANDO                       DESCRIPCIÓN\r\n"
 .Lsh_help_system: .asciz "\r\n[SISTEMA]\r\nhelp                          Muestra esta ayuda\r\nclear                         Limpia la pantalla\r\nps                            Lista tareas y hart\r\nticks                         Muestra ticks monotónicos\r\nuptime                        Muestra tiempo y carga media\r\nmon [segundos]                Monitoriza carga por hart/tarea\r\nsleep <ms>                    Espera sin bloquear otras tareas\r\nsysinfo                       Muestra la plataforma\r\n"
 .Lsh_help_security: .asciz "\r\n[SEGURIDAD Y CAPACIDADES]\r\ncaps [task_id]                Inspecciona un CSpace\r\npmp [task_id]                 Inspecciona regiones PMP\r\ngrant <slot> <task> <rights>  Delega derechos atenuados\r\n"
-.Lsh_help_fault: .asciz "\r\n[PRUEBAS DE FALLO]\r\nfault [mem|cap|spin]          Demuestra aislamiento y preempción\r\n"
+.Lsh_help_fault: .asciz "\r\n[PRUEBAS DE FALLO]\r\nfault [mem|cap|spin]          Demuestra aislamiento y preempción\r\nbench ipc [N]                 Measures IPC round trips\r\nstress smp [N]                Exercises IPC and scheduling\r\n"
 .Lsh_help_hardware: .asciz "\r\n[HARDWARE]\r\nled on|off|toggle             Controla el LED\r\nled status                    Consulta el LED\r\nled blink <ms>|blink off      Parpadeo periódico\r\ni2c scan                      Busca dispositivos I2C\r\nbootsel                       Reinicia al cargador USB\r\n"
 .Lsh_help_footer: .asciz "\r\nLas flechas navegan el historial; Tab completa comandos.\r\n"
 .Lsh_help_usage_label: .asciz "Uso: "
@@ -2348,6 +2546,17 @@ fault_task:
 .Lsh_i2c_error_text: .asciz "i2c scan failed\r\n"
 .Lsh_i2c_timeout_text: .asciz "i2c scan failed: controller timeout at 0x"
 .Lsh_i2c_abort_text: .asciz "i2c scan failed: controller abort at 0x"
+.Lsh_exchange_usage_text: .asciz "usage: bench ipc [N] | stress smp [N] (1..5000)\r\n"
+.Lsh_exchange_count_text: .asciz "shell iterations: "
+.Lsh_exchange_worker_text: .asciz "\r\nworker acknowledged: "
+.Lsh_exchange_elapsed_text: .asciz "\r\nelapsed us: "
+.Lsh_exchange_mean_text: .asciz "\r\nmean round-trip us: "
+.Lsh_exchange_errors_text: .asciz "\r\nintegrity errors: "
+.Lsh_exchange_timeouts_text: .asciz "\r\ntimeouts: "
+.Lsh_exchange_harts_text: .asciz "\r\nobserved hart mask: "
+.Lsh_exchange_ok_text: .asciz "\r\nstatus: OK\r\n"
+.Lsh_exchange_bad_text: .asciz "\r\nstatus: FAILED\r\n"
+.Lsh_exchange_inconclusive_text: .asciz "\r\nstatus: INCONCLUSIVE (both harts not observed concurrently)\r\n"
 .Lsh_before_text: .asciz "before 0x"
 .Lsh_after_text: .asciz "after  0x"
 .Lsh_ps_header: .asciz "ID STATE HART PRIORITY(hex) TICKS(hex)\r\n"
@@ -2399,8 +2608,8 @@ fault_task:
 .Lsh_perm_rw_text: .asciz "RW-"
 .Lsh_perm_none_text: .asciz "---"
 .Lsh_bootsel_unsupported_text: .asciz "BOOTSEL unsupported on this platform\r\n"
-.Lsh_completion_text: .asciz "Commands: help clear ps ticks uptime mon sleep fault sysinfo caps pmp bootsel grant led i2c scan\r\n"
-.Lsh_help_completion_text: .asciz "Help: help clear ps ticks sleep sysinfo uptime mon caps pmp grant fault led i2c bootsel\r\n"
+.Lsh_completion_text: .asciz "Commands: help clear ps ticks uptime mon sleep fault sysinfo caps pmp bootsel grant led i2c scan bench ipc stress smp\r\n"
+.Lsh_help_completion_text: .asciz "Help: help clear ps ticks sleep sysinfo uptime mon caps pmp grant fault led i2c bench stress bootsel\r\n"
 .Lsh_completion_list:
     .asciz "help"
     .asciz "clear"
@@ -2417,6 +2626,8 @@ fault_task:
     .asciz "grant"
     .asciz "led"
     .asciz "i2c scan"
+    .asciz "bench ipc"
+    .asciz "stress smp"
     .byte 0
 .Lsh_help_completion_list:
     .asciz "help"
@@ -2433,12 +2644,17 @@ fault_task:
     .asciz "fault"
     .asciz "led"
     .asciz "i2c"
+    .asciz "bench"
+    .asciz "stress"
     .asciz "bootsel"
     .byte 0
     .option pop
 "#,
     send = const crate::user::SYS_SEND,
     recv = const crate::user::SYS_RECV,
+    recv_timeout = const crate::user::SYS_RECV_TIMEOUT,
+    send_timeout = const crate::user::SYS_SEND_TIMEOUT,
+    yield_sys = const crate::user::SYS_YIELD,
     exit = const crate::user::SYS_EXIT,
     sleep = const crate::user::SYS_SLEEP_MS,
     get_ticks = const crate::user::SYS_GET_TICKS,
@@ -2459,9 +2675,12 @@ fault_task:
     invalid_cap = const crate::ipc::ERR_INVALID_CAP,
     cap_space_full = const crate::ipc::CAP_SPACE_FULL,
     peer_gone = const crate::ipc::PEER_GONE,
+    timed_out = const crate::ipc::TIMED_OUT,
     worker_blink = const crate::user_gpio::CMD_WORKER_BLINK,
     worker_stop = const crate::user_gpio::CMD_WORKER_STOP,
     worker_spin = const crate::user_gpio::CMD_WORKER_SPIN,
+    worker_bench = const crate::user_gpio::CMD_WORKER_BENCH,
+    worker_stress = const crate::user_gpio::CMD_WORKER_STRESS,
     i2c_scan = const crate::user_i2c::I2C_OP_SCAN,
     i2c_timeout = const crate::user_i2c::I2C_TIMEOUT,
     gpio_set_high = const crate::user_gpio::CMD_GPIO_SET_HIGH,
@@ -2484,6 +2703,38 @@ fn div_rem_u64(numerator: u64, denominator: u64) -> (u64, u64) {
         }
     }
     (quotient, remainder)
+}
+
+#[repr(C)]
+struct BenchTimes {
+    start: u64,
+    end: u64,
+    frequency: u64,
+    count: u32,
+    elapsed_us: u32,
+    mean_us: u32,
+}
+
+#[link_section = ".user.text"]
+#[no_mangle]
+extern "C" fn bench_times(data: &mut BenchTimes) {
+    let ticks = data.end - data.start;
+    let (elapsed, _) = div_rem_u64(ticks * 1_000_000, data.frequency);
+    data.elapsed_us = if elapsed > i32::MAX as u64 {
+        i32::MAX as u32
+    } else {
+        elapsed as u32
+    };
+    data.mean_us = if data.count == 0 {
+        0
+    } else {
+        let mean = div_rem_u64(elapsed, data.count as u64).0;
+        if mean > i32::MAX as u64 {
+            i32::MAX as u32
+        } else {
+            mean as u32
+        }
+    };
 }
 
 #[link_section = ".user.text"]

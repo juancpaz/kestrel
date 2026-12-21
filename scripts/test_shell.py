@@ -105,7 +105,8 @@ def main():
                 or b"grant <slot> <task> <rights>" not in output
                 or b"led blink <ms>|blink off" not in output
                 or b"uptime" not in output or b"mon [segundos]" not in output
-                or b"i2c scan" not in output):
+                or b"i2c scan" not in output or b"bench ipc [N]" not in output
+                or b"stress smp [N]" not in output):
             raise RuntimeError("help output is incomplete")
         command_names = (
             b"help", b"clear", b"ps", b"ticks", b"uptime", b"mon [segundos]",
@@ -113,6 +114,7 @@ def main():
             b"caps [task_id]", b"pmp [task_id]", b"grant <slot> <task> <rights>",
             b"fault [mem|cap|spin]", b"led on|off|toggle", b"led status",
             b"led blink <ms>|blink off", b"i2c scan", b"bootsel",
+            b"bench ipc [N]", b"stress smp [N]",
         )
         help_rows = [
             line for line in output.splitlines()
@@ -141,6 +143,46 @@ def main():
         if (b"help grant" not in output
                 or b"Uso: grant <slot> <target_task_id> <rights>" not in output):
             raise RuntimeError("Tab did not complete a help subcommand")
+        restart_qemu()
+        for invalid in (b"bench ipc 0\n", b"bench ipc 5001\n",
+                        b"stress smp -1\n", b"stress smp 3 extra\n"):
+            if b"usage:" not in command_output(invalid):
+                raise RuntimeError("benchmark or stress accepted invalid iteration count")
+        output = command_output(b"bench ipc 20\n")
+        if (b"shell iterations: 20" not in output
+                or b"worker acknowledged: 20" not in output
+                or not re.search(rb"elapsed us: [0-9]+", output)
+                or not re.search(rb"mean round-trip us: [0-9]+", output)
+                or b"integrity errors: 0" not in output
+                or b"timeouts: 0" not in output or b"status: OK" not in output):
+            raise RuntimeError(f"IPC benchmark failed: {output!r}")
+        elapsed = int(re.search(rb"elapsed us: ([0-9]+)", output).group(1))
+        mean = int(re.search(rb"mean round-trip us: ([0-9]+)", output).group(1))
+        if elapsed == 0 or mean != elapsed // 20:
+            raise RuntimeError("IPC benchmark timing conversion is inconsistent")
+        output = command_output(b"stress smp 200\n")
+        if (b"shell iterations: 200" not in output
+                or b"worker acknowledged: 200" not in output
+                or b"integrity errors: 0" not in output
+                or b"timeouts: 0" not in output
+                or b"observed hart mask: 3" not in output
+                or b"status: OK" not in output):
+            raise RuntimeError(f"SMP stress failed: {output!r}")
+        output = command_output(b"bench ipc 5\n")
+        if b"shell iterations: 5" not in output or b"status: OK" not in output:
+            raise RuntimeError("benchmark did not recover after stress")
+        output = command_output(b"led blink 100\n")
+        if b"LED blink started" not in output:
+            raise RuntimeError("blink did not start before benchmark")
+        output = command_output(b"bench ipc 5\n")
+        if b"status: OK" not in output:
+            raise RuntimeError("benchmark failed while blinking")
+        output = command_output(b"led blink off\n")
+        if b"LED off" not in output:
+            raise RuntimeError("worker did not resume after benchmark")
+        output = command_output(b"ps\n")
+        if not re.search(rb"(?m)^4 (?:Ready|Running|Blocked) ", output):
+            raise RuntimeError("worker did not survive benchmark and stress")
         restart_qemu()
         output = command_output(b"clear\n", preserve_ansi=True)
         if b"\x1b[2J\x1b[H" not in output:

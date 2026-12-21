@@ -7,6 +7,8 @@ pub const CMD_GPIO_GET_STATE: usize = 4;
 pub const CMD_WORKER_BLINK: usize = 1;
 pub const CMD_WORKER_STOP: usize = 2;
 pub const CMD_WORKER_SPIN: usize = 3;
+pub const CMD_WORKER_BENCH: usize = 4;
+pub const CMD_WORKER_STRESS: usize = 5;
 pub const BLINK_POLL_MS: usize = 10;
 
 global_asm!(
@@ -140,6 +142,10 @@ demo_worker_task:
     beq a1, t0, .Lworker_stop
     li t0, {spin}
     beq a1, t0, .Lworker_spin
+    li t0, {bench}
+    beq a1, t0, .Lworker_exchange
+    li t0, {stress}
+    beq a1, t0, .Lworker_exchange
     li a1, -1
     li a2, 0
     j .Lworker_reply
@@ -182,6 +188,38 @@ demo_worker_task:
     addi t0, t0, -1
     bnez t0, .Lworker_spin_loop
     j .Lworker_receive
+.Lworker_exchange:
+    mv s7, a1
+    mv s8, a2
+    bnez s8, .Lworker_exchange_check
+    li s5, 0
+    li s6, 0
+.Lworker_exchange_check:
+    beq s8, s5, .Lworker_exchange_count
+    addi s6, s6, 1
+.Lworker_exchange_count:
+    addi s5, s5, 1
+    li t0, {stress}
+    bne s7, t0, .Lworker_exchange_reply
+    li t0, 4096
+.Lworker_exchange_work:
+    addi t0, t0, -1
+    bnez t0, .Lworker_exchange_work
+    li a7, {sys_yield}
+    ecall
+.Lworker_exchange_reply:
+    mv a0, s4
+    mv a1, s7
+    mv a2, s8
+    mv a3, s5
+    mv a4, s6
+    li a5, 500
+    li a7, {sys_send_timeout}
+    ecall
+    beqz a0, .Lworker_receive
+    li t0, {timed_out}
+    beq a0, t0, .Lworker_receive
+    j .Lworker_fail
 .Lworker_timeout:
     addi s3, s3, {poll_ms}
     bltu s3, s2, .Lworker_receive
@@ -212,12 +250,16 @@ demo_worker_task:
 "#,
     sys_recv = const crate::user::SYS_RECV,
     sys_recv_timeout = const crate::user::SYS_RECV_TIMEOUT,
+    sys_send_timeout = const crate::user::SYS_SEND_TIMEOUT,
+    sys_yield = const crate::user::SYS_YIELD,
     sys_send = const crate::user::SYS_SEND,
     sys_exit = const crate::user::SYS_EXIT,
     timed_out = const crate::ipc::TIMED_OUT,
     blink = const CMD_WORKER_BLINK,
     stop = const CMD_WORKER_STOP,
     spin = const CMD_WORKER_SPIN,
+    bench = const CMD_WORKER_BENCH,
+    stress = const CMD_WORKER_STRESS,
     poll_ms = const BLINK_POLL_MS,
     spin_iterations = const 40_000_000usize,
     gpio_toggle = const CMD_GPIO_TOGGLE,

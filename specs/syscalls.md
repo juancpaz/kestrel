@@ -23,15 +23,16 @@ accounting state and are not substituted for that ABI value.
 | 8 | `SYS_RECV_OR_NOTIFY` | `a0`: sender capability or `ANY`; `a1`: IRQ capability | Validates the IRQ capability and ownership and any specified sender capability first. A pending notification then takes precedence (`a0 = MAX`, `a1 = mask` on RV64; on RV32 `a1` and `a2` hold the low and high halves); otherwise receives from an authorized sender or waits for either event. |
 | 9 | `SYS_GET_TICKS` | None | Returns the platform's monotonic `timer_now_ticks()` counter. RV64 returns all 64 bits in `a0`; RV32 returns the low 32 bits in `a0` and high 32 bits in `a1`. This syscall does not require an active scheduler. |
 | 10 | `SYS_SLEEP_MS` | `a0`: duration in milliseconds | With an active scheduler, `a0 = 0` yields without blocking; a positive duration blocks until its timer deadline and then returns `a0 = 0`. An unrepresentable duration or deadline returns `INVALID` without blocking. Without an active scheduler it returns `UNAVAILABLE`. |
-| 11 | `SYS_TASK_INFO` | `a0`: task slot; `a1`: writable output address; `a2`: SysInfo capability | Requires `SYSINFO` and copies the fixed `TaskSnapshot` described below, including the owning hart or `MAX` when the task is not running. |
+| 11 | `SYS_TASK_INFO` | `a0`: task slot; `a1`: writable output address; `a2`: SysInfo capability | Requires `SYSINFO` and copies the fixed `TaskSnapshot` described below, including the owning hart or `MAX` when the task is not running. On success, `a1` is the caller's hart at the same locked snapshot. |
 | 12 | `SYS_CAP_GRANT` | `a0`: source capability; `a1`: destination endpoint capability; `a2`: requested rights mask | Requires `GRANT` on the source and `SEND` on the destination endpoint. Copies the source object with `requested & source` rights into the first free destination slot and returns its local handle. Returns `PEER_GONE` for a terminated destination, `CAP_SPACE_FULL` if no slot is free. |
 | 13 | `SYS_SYSINFO` | `a0`: writable output address | Requires a `SysInfo` capability with `SYSINFO` in the caller's CSpace. Copies the fixed `SystemInfo`; an invalid output range returns `INVALID` without writing. |
 | 14 | `SYS_CAP_INFO` | `a0`: target task ID; `a1`: target CSpace slot; `a2`: writable output address | Requires `SYSINFO`. Copies the fixed `CapSnapshot` for an occupied slot in any populated task slot; an invalid task ID or CSpace slot returns `INVALID`, an unpopulated task returns `NOT_FOUND`, an empty capability slot returns `ERR_INVALID_CAP`, and an invalid output range returns `INVALID` without writing. |
 | 15 | `SYS_PMP_INFO` | `a0`: target task ID; `a1`: target PMP entry index; `a2`: writable output address | Requires `SYSINFO`. Copies the fixed `PmpRegionSnapshot` for an active entry configured for the target task; an invalid task ID or entry index returns `INVALID`, an unpopulated task or inactive entry returns `NOT_FOUND`, and an invalid output range returns `INVALID` without writing. |
 | 16 | `SYS_BOOTSEL` | None | Requires a capability with `REBOOT` or `SYSINFO`. RP2350 safely enters the ROM USB bootloader and does not return; QEMU returns `ERR_UNSUPPORTED` without panicking. |
 | 17 | `SYS_RECV_TIMEOUT` | `a0`: sender capability or `ANY`; `a1`: timeout in milliseconds | Like `SYS_RECV`, returns a caller-local sender handle and payload in `a0..a4`. If no message arrives before the deadline, returns `TIMED_OUT` in `a0`; zero milliseconds polls without blocking. |
+| 18 | `SYS_SEND_TIMEOUT` | `a0`: destination capability; `a1..a4`: payload; `a5`: timeout in milliseconds | Like `SYS_SEND`, but returns `TIMED_OUT` if the message is not accepted before the deadline; zero milliseconds polls without blocking. |
 
-Syscalls 4–8 and 10–17 require an active scheduler; otherwise they return
+Syscalls 4–8 and 10–18 require an active scheduler; otherwise they return
 `UNAVAILABLE` in `a0`. For a positive sleep, milliseconds are converted to
 platform ticks using `ceil(ms * timer_freq_hz() / 1000)` and added to
 `timer_now_ticks()` with checked arithmetic. A conversion or addition overflow
@@ -52,6 +53,12 @@ expires returns `TIMED_OUT`; a matching rendezvous or peer termination wins
 only if it is processed before the deadline under the kernel lock. A received
 message uses the same register layout as `SYS_RECV`. The timeout wait is
 preemptible and uses the caller's hart timer; it does not reserve CPU time.
+
+**REQ-SYS-013.** `SYS_SEND_TIMEOUT` applies the normal send capability and
+peer checks and delivers the same payload. A positive duration has a checked
+timer deadline; zero attempts an immediate rendezvous. An expired blocked send
+returns `TIMED_OUT` without delivering the message. Matching, peer termination,
+and expiry are serialized under the kernel lock.
 
 **REQ-SYS-005.** `SYS_SYSINFO` locates authorization in the caller's own
 kernel-resident CSpace; it does not accept a capability handle from the task.

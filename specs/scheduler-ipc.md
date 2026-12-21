@@ -18,7 +18,7 @@ expirations while it is running; this is not precise elapsed CPU time.
 | New | Ready | The kernel constructs a task from a valid `TaskSpec`. |
 | Ready | Running | The scheduler selects the task. |
 | Running | Ready | Timer preemption, yield, or immediate rescheduling after waking a higher-priority task. The scheduler may immediately select the same task. |
-| Running | Blocked | Send, receive, timed receive, receive-or-notify, or notification wait cannot complete immediately; a positive `SYS_SLEEP_MS`; or CPU-budget throttling. |
+| Running | Blocked | Send, timed send, receive, timed receive, receive-or-notify, or notification wait cannot complete immediately; a positive `SYS_SLEEP_MS`; or CPU-budget throttling. |
 | Blocked | Ready | A matching IPC rendezvous, eligible IRQ notification, peer-termination error, or expired timer deadline completes the wait. |
 | Running | Terminated | Exit syscall, unrecognized syscall, or U-mode exception. |
 
@@ -73,8 +73,8 @@ to a matching blocked receiver or blocks the sender with those words in its
 saved context. Receive consumes a matching blocked sender or blocks. Send
 success means the message was delivered, not that the recipient replied.
 Replies are separate sends and can themselves block. There are no message
-queues or implicit reply capabilities; `SYS_RECV_TIMEOUT` provides only a
-bounded timer deadline for a receive.
+queues or implicit reply capabilities; `SYS_RECV_TIMEOUT` and
+`SYS_SEND_TIMEOUT` provide bounded timer deadlines for individual rendezvous.
 
 **REQ-IPC-002.** A receive may filter by a sender capability or use `usize::MAX`
 for any sender with a `RECV` capability in the caller's CSpace. A successful
@@ -100,6 +100,12 @@ outcome wins and the other cannot overwrite it. On timeout, `a0` is
 `TIMED_OUT`; on receive, the returned sender handle and payload match the
 ordinary receive ABI. Timer expiry makes the task ready and programs the next
 nearest deadline as for `SYS_SLEEP_MS`.
+
+**REQ-IPC-007.** `SYS_SEND_TIMEOUT` uses ordinary send authorization and
+rendezvous matching. If no receiver is ready, zero timeout returns `TIMED_OUT`
+and a positive timeout blocks only until delivery, peer termination or the
+deadline. An expired send is removed from the rendezvous and cannot be
+delivered later. These transitions are serialized by `KernelLock`.
 
 ## External interrupts and notifications
 
