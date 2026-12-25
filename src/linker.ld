@@ -51,14 +51,14 @@ SECTIONS
     . = ALIGN(4096);
     _kernel_end = .;
 
-    . = ALIGN(16384);
+    . = ALIGN(32768);
     _user_start = .;
     .user.text : {
         KEEP(*(.user.text))
-        . = ALIGN(16384);
+        . = ALIGN(32768);
     }
     _user_code_end = .;
-    ASSERT(_user_code_end - _user_start == 16384, "user code exceeds four pages")
+    ASSERT(_user_code_end - _user_start == 32768, "user code exceeds eight pages")
 
     .user.data (NOLOAD) : {
         _user_data_start = .;
@@ -67,6 +67,8 @@ SECTIONS
         _user_shell_bss = .;
         . += 1K;
         . += 59K;
+        _user_storage_bss = .;
+        . += 12K;
     }
     _user_tasks_end = .;
 }

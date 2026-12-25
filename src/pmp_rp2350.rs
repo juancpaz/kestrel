@@ -6,6 +6,7 @@ use core::ptr::addr_of;
 use crate::task::{MmioRegion, MAX_TASKS};
 
 pub const TASK_MEMORY_SIZE: usize = 16 * 1024;
+const USER_CODE_SIZE: usize = 32 * 1024;
 pub const MAX_PMP_REGIONS: usize = 4;
 
 const SNAPSHOT_NAPOT: u64 = 2;
@@ -103,8 +104,8 @@ pub fn validate_mmio(region: MmioRegion) {
 
 pub fn init() {
     let code = addr_of!(_user_start) as usize;
-    assert_eq!(addr_of!(_user_code_end) as usize - code, 16384);
-    let code_address = encode(code, 16384);
+    assert_eq!(addr_of!(_user_code_end) as usize - code, USER_CODE_SIZE);
+    let code_address = encode(code, USER_CODE_SIZE);
     // SAFETY: Hart 0 is in M-mode, U-mode is stopped, and the linker and
     // checked NAPOT encoding establish the shared code and catch-all bounds.
     unsafe {
@@ -155,7 +156,7 @@ pub fn assert_configured(slot: usize, region: Option<MmioRegion>) {
     // NAPOT bits. Keep the written encoding and all significant readback bits.
     assert_eq!(
         code | NAPOT_GRAIN_BITS,
-        encode(addr_of!(_user_start) as usize, 16384)
+        encode(addr_of!(_user_start) as usize, USER_CODE_SIZE)
     );
     assert_eq!(task | NAPOT_GRAIN_BITS, encode(start, TASK_MEMORY_SIZE));
     assert_eq!(deny | NAPOT_GRAIN_BITS, ALL);

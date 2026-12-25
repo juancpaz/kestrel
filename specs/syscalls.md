@@ -4,7 +4,7 @@
 An `ecall` from U-mode selects the operation in `a7`. `a0..a4` are native
 `usize` words; only inputs and outputs specified below have defined ABI
 meaning. IPC copies `a1..a4` verbatim. `ANY = usize::MAX`; in examples below
-`MAX` means `usize::MAX` on the current architecture. Task IDs are 0–5.
+`MAX` means `usize::MAX` on the current architecture. Task IDs are 0–6.
 Syscalls may be issued concurrently by tasks on either supported hart. Their
 shared task, capability, IPC and scheduling state transitions are serialized
 by the single kernel lock; the lock is released before returning to U-mode or
@@ -172,6 +172,18 @@ in a successful scan because address zero is reserved. Only addresses `0x08..=0x
 probed; reserved addresses and unknown operations are rejected. QEMU's
 deterministic server model ACKs only `0x3C` and `0x68`; RP2350 uses the
 server-owned PMP MMIO mapping and bounded controller probes.
+
+## User-space storage IPC
+
+**REQ-STORAGE-003.** Task 6 accepts storage messages only from shell task 1.
+The shell uses local endpoint handle 8 and the service uses handle 1. A request
+is started with operation 1 (kind and byte length), followed by operation 2
+chunks (packed bytes and chunk length), and operation 3 to execute. Operation
+4 returns successive packed output chunks, with length zero at end. Operation
+5 records a predefined shell event. Message and reply values are native IPC
+words. The service validates operation, transaction state, length and
+capacity and returns an explicit status; timed send/receive bounds each
+rendezvous. Only the storage task accesses its private RAM.
 
 ## Error values in `a0`
 

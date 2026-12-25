@@ -2,7 +2,7 @@ use crate::platform::{Platform, PlatformHal};
 #[cfg(not(kani))]
 use core::ptr::{addr_of, write_bytes};
 
-pub const MAX_TASKS: usize = 6;
+pub const MAX_TASKS: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]

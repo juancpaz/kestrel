@@ -69,9 +69,9 @@ the primary hart from scheduling.
 
 The normal boot starts the IRQ-owning UART server, an interactive shell, a
 fault demonstration task, `gpio_server`, a low-priority demonstration worker,
-and `i2c_server` in U-mode. The shell has task-inspection, UART, fault, GPIO,
-worker and I2C capabilities but no MMIO grant; it uses synchronous IPC for
-UART input/output, GPIO requests, worker control, and I2C scans. The servers and shell continue waiting for
+`i2c_server` and `storage_server` in U-mode. The shell has task-inspection,
+UART, fault, GPIO, worker, I2C and storage endpoint capabilities but no MMIO
+grant; it uses synchronous IPC for service requests. The servers and shell continue waiting for
 input rather than shutting down after the banner. Kernel diagnostic output
 still uses the platform's polling console.
 
@@ -165,7 +165,7 @@ demonstration is one-shot because terminated task slots are not restarted.
 
 ## Capabilities
 
-**REQ-CAP-001.** Each task has a kernel-resident static CSpace of eight slots.
+**REQ-CAP-001.** Each task has a kernel-resident static CSpace of nine slots.
 A native-word `CapHandle` is an index in the calling task's CSpace, not an
 object ID or a pointer. Slots contain an object (`TaskEndpoint(task ID)`,
 `Irq(IRQ)`, `SysInfo`, `FaultTrigger`, or `Empty`) and rights (`SEND`, `RECV`,
@@ -177,13 +177,14 @@ Handles are local indices, not cryptographic or globally unique tokens.
 
 **REQ-CAP-002.** The M-mode boot configuration installs capabilities explicitly.
 Normal task IDs are 0 for the UART server, 1 for the shell, 2 for the fault
-task, 3 for `gpio_server`, 4 for the demonstration worker, and 5 for
-`i2c_server`. In normal boot,
+task, 3 for `gpio_server`, 4 for the demonstration worker, 5 for
+`i2c_server` and 6 for `storage_server`. In normal boot,
 the shell has `SEND|RECV` for the UART server, a `RECV`-only endpoint to task 2
 for the permission-fault demonstration, `SEND|RECV` for the singleton
 `FaultTrigger` (task 2), a separate `SEND|RECV` endpoint to task 2 for
 delegation, `SYSINFO|REBOOT`, and `SEND|RECV|GRANT` for `gpio_server` (task 3)
-plus `SEND|RECV` for the worker (task 4) and `SEND` for `i2c_server` (task 5).
+plus `SEND|RECV` for the worker (task 4), `SEND|RECV` for `i2c_server` (task
+5), and `SEND|RECV` for `storage_server` (task 6).
 The UART server has `SEND|RECV` for
 the shell and `IRQ_CLAIM` for its owned UART IRQ. The fault task and
 `gpio_server` have `RECV` for the shell; `gpio_server` and the worker have the
@@ -193,7 +194,8 @@ the shell's GPIO endpoint has `GRANT`; only its `SysInfo` capability has
 address an arbitrary task slot. In normal boot, the UART server uses handle 1
 for the shell and 4 for the IRQ; the shell uses handles 0 for UART, 1 for its
 receive-only fault endpoint, 2 for `FaultTrigger`, 4 for the delegable fault
-endpoint, 5 for `SysInfo`, 6 for `gpio_server`, and 7 for the worker. The
+endpoint, 5 for `SysInfo`, 6 for `gpio_server`, 7 for the worker, and 8 for
+storage. The
 fault task and `gpio_server` use handle 1 for the shell; the worker uses handle
 1 for the shell and 2 for `gpio_server`. These assignments are specific to
 normal boot.
@@ -289,6 +291,27 @@ A scan failure instead sets reserved address bit zero and includes an error
 code and failing address; the shell emits a diagnostic after receiving it.
 Unknown operations, invalid addresses and unauthorized senders are rejected
 without accessing I2C hardware.
+
+## User-space storage service
+
+**REQ-STORAGE-001.** Task 6 owns a private 4096-byte RAM backend behind a
+bounded `StorageBackend` byte interface and a private 2048-byte ring of 64
+fixed-size log entries. Up to eight files have names of 1–15 ASCII letters,
+digits, `_`, `-` or `.` and up to 512 bytes of content. The shell's bounded
+command line imposes a smaller per-write limit. Storage is volatile and is
+cleared on boot. A new complete log entry overwrites the oldest entry when
+the ring is full; `dmesg` returns entries in chronological order. Boot, file
+writes and execution of `bench ipc`, `stress smp` and `i2c scan` are logged.
+The backend interface permits future implementations to report I/O errors; no
+additional device or MMIO access is granted by this change.
+
+**REQ-STORAGE-002.** `ls`, `cat <name>`, `write <name> <text>`, `rm <name>`
+and `dmesg` use only bounded synchronous endpoint messages to the service.
+Missing files, invalid names, full storage and IPC failures are reported
+explicitly. `ls` includes each name and byte count. The shell never reads the
+service's private memory. A successful write replaces the named file only
+after validation. A snapshot read is serialized with all mutations by the
+single storage task.
 
 ## Platform boundary
 

@@ -1,4 +1,4 @@
-pub const MAX_CAPS_PER_TASK: usize = 8;
+pub const MAX_CAPS_PER_TASK: usize = 9;
 pub const FAULT_TASK_ID: usize = 2;
 pub type CapHandle = usize;
 

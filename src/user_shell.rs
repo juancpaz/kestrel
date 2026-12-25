@@ -130,6 +130,36 @@ command_help_table!(
         r#"stress smp 2000\r\n"#
     ),
     (
+        "ls",
+        "ls",
+        "Lists files in the volatile RAM filesystem.",
+        r#"ls\r\n"#
+    ),
+    (
+        "cat",
+        "cat <name>",
+        "Reads a file from the storage service.",
+        r#"cat note\r\n"#
+    ),
+    (
+        "write",
+        "write <name> <text>",
+        "Creates or replaces a file in RAM.",
+        r#"write note hello\r\n"#
+    ),
+    (
+        "rm",
+        "rm <name>",
+        "Removes a file from RAM.",
+        r#"rm note\r\n"#
+    ),
+    (
+        "dmesg",
+        "dmesg",
+        "Displays the storage service event ring.",
+        r#"dmesg\r\n"#
+    ),
+    (
         "bootsel",
         "bootsel",
         "Solicita SYS_BOOTSEL; QEMU responde ERR_UNSUPPORTED.",
@@ -138,7 +168,7 @@ command_help_table!(
 );
 
 const _: () = {
-    assert!(COMMAND_HELP.len() == 17);
+    assert!(COMMAND_HELP.len() == 22);
     let mut index = 0;
     while index < COMMAND_HELP.len() {
         assert!(!COMMAND_HELP[index].name.is_empty());
@@ -533,6 +563,38 @@ shell_task:
     j .Lsh_help_detailed
 .Lsh_help_no_match:
     mv a0, s0
+    la a1, .Lsh_ls_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_storage_list
+    mv a0, s0
+    la a1, .Lsh_dmesg_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_storage_dmesg
+    mv a0, s0
+    la a1, .Lsh_cat_prefix
+    jal ra, .Lsh_starts_with
+    bnez a0, .Lsh_storage_cat
+    mv a0, s0
+    la a1, .Lsh_write_prefix
+    jal ra, .Lsh_starts_with
+    bnez a0, .Lsh_storage_write
+    mv a0, s0
+    la a1, .Lsh_rm_prefix
+    jal ra, .Lsh_starts_with
+    bnez a0, .Lsh_storage_remove
+    mv a0, s0
+    la a1, .Lsh_cat_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_storage_usage
+    mv a0, s0
+    la a1, .Lsh_write_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_storage_usage
+    mv a0, s0
+    la a1, .Lsh_rm_cmd
+    jal ra, .Lsh_equal
+    bnez a0, .Lsh_storage_usage
+    mv a0, s0
     la a1, .Lsh_bench_cmd
     jal ra, .Lsh_equal
     bnez a0, .Lsh_bench_default
@@ -774,6 +836,11 @@ shell_task:
     jal ra, .Lsh_puts
     j .Lsh_done
 .Lsh_exchange_start:
+    li a2, {log_bench}
+    beqz s9, .Lsh_exchange_log
+    li a2, {log_stress}
+.Lsh_exchange_log:
+    jal ra, .Lsh_log_event
     mv a0, s2
     li a7, {sysinfo}
     ecall
@@ -1333,6 +1400,8 @@ shell_task:
     jal ra, .Lsh_puts
     j .Lsh_done
 .Lsh_i2c_scan:
+    li a2, {log_i2c}
+    jal ra, .Lsh_log_event
     li a0, 3
     li a1, {i2c_scan}
     li a2, 0
@@ -2045,6 +2114,168 @@ shell_task:
     la a0, .Lsh_led_off_text
     jal ra, .Lsh_puts
     j .Lsh_done
+.Lsh_storage_list:
+    li s4, {storage_list}
+    li s6, 0
+    mv s5, s0
+    j .Lsh_storage_start
+.Lsh_storage_dmesg:
+    li s4, {storage_dmesg}
+    li s6, 0
+    mv s5, s0
+    j .Lsh_storage_start
+.Lsh_storage_cat:
+    li s4, {storage_cat}
+    li t0, 4
+    j .Lsh_storage_argument
+.Lsh_storage_write:
+    li s4, {storage_write}
+    li t0, 6
+    j .Lsh_storage_argument
+.Lsh_storage_remove:
+    li s4, {storage_remove}
+    li t0, 3
+.Lsh_storage_argument:
+    bgeu t0, s1, .Lsh_storage_usage
+    add s5, s0, t0
+    sub s6, s1, t0
+.Lsh_storage_start:
+    li a1, {storage_begin}
+    mv a2, s4
+    mv a3, s6
+    jal ra, .Lsh_storage_rpc
+    bnez a0, .Lsh_storage_ipc_error
+    bnez a1, .Lsh_storage_status_error
+    li s7, 0
+.Lsh_storage_append:
+    bgeu s7, s6, .Lsh_storage_execute
+    li s8, 0
+    li s9, 0
+.Lsh_storage_pack:
+    add t0, s5, s7
+    lbu t1, 0(t0)
+    slli t0, s9, 3
+    sll t1, t1, t0
+    or s8, s8, t1
+    addi s9, s9, 1
+    addi s7, s7, 1
+    bgeu s7, s6, .Lsh_storage_send_chunk
+    li t0, {word_bytes}
+    bltu s9, t0, .Lsh_storage_pack
+.Lsh_storage_send_chunk:
+    li a1, {storage_append}
+    mv a2, s8
+    mv a3, s9
+    jal ra, .Lsh_storage_rpc
+    bnez a0, .Lsh_storage_ipc_error
+    bnez a1, .Lsh_storage_status_error
+    j .Lsh_storage_append
+.Lsh_storage_execute:
+    li a1, {storage_execute}
+    li a2, 0
+    li a3, 0
+    jal ra, .Lsh_storage_rpc
+    bnez a0, .Lsh_storage_ipc_error
+    bnez a1, .Lsh_storage_status_error
+    li t0, {storage_write}
+    beq s4, t0, .Lsh_storage_success
+    li t0, {storage_remove}
+    beq s4, t0, .Lsh_storage_success
+.Lsh_storage_read:
+    li a1, {storage_read}
+    li a2, 0
+    li a3, 0
+    jal ra, .Lsh_storage_rpc
+    bnez a0, .Lsh_storage_ipc_error
+    bnez a1, .Lsh_storage_status_error
+    beqz a3, .Lsh_storage_read_done
+    li t0, {word_bytes}
+    bgtu a3, t0, .Lsh_storage_ipc_error
+    mv s8, a2
+    mv s9, a3
+    li a0, 0
+    li a1, {write}
+    mv a2, s8
+    mv a3, s9
+    li a4, 0
+    li a7, {send}
+    ecall
+    bnez a0, .Lsh_fail
+    li a0, 0
+    li a7, {recv}
+    ecall
+    bnez a0, .Lsh_fail
+    bnez a1, .Lsh_fail
+    bne a2, s9, .Lsh_fail
+    j .Lsh_storage_read
+.Lsh_storage_read_done:
+    li t0, {storage_cat}
+    bne s4, t0, .Lsh_done
+    la a0, .Lsh_newline_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_storage_success:
+    la a0, .Lsh_storage_ok_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_storage_usage:
+    la a0, .Lsh_storage_usage_text
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_storage_status_error:
+    li t0, 2
+    beq a1, t0, .Lsh_storage_not_found
+    li t0, 3
+    beq a1, t0, .Lsh_storage_full
+    li t0, 1
+    beq a1, t0, .Lsh_storage_invalid
+    la a0, .Lsh_storage_backend_text
+    j .Lsh_storage_report
+.Lsh_storage_not_found:
+    la a0, .Lsh_storage_not_found_text
+    j .Lsh_storage_report
+.Lsh_storage_full:
+    la a0, .Lsh_storage_full_text
+    j .Lsh_storage_report
+.Lsh_storage_invalid:
+    la a0, .Lsh_storage_invalid_text
+    j .Lsh_storage_report
+.Lsh_storage_ipc_error:
+    la a0, .Lsh_storage_ipc_text
+.Lsh_storage_report:
+    jal ra, .Lsh_puts
+    j .Lsh_done
+.Lsh_storage_rpc:
+    li a0, 8
+    li a4, 0
+    li a5, 1000
+    li a7, {send_timeout}
+    ecall
+    bnez a0, .Lsh_storage_rpc_return
+    li a0, 8
+    li a1, 1000
+    li a7, {recv_timeout}
+    ecall
+    li t0, 8
+    bne a0, t0, .Lsh_storage_rpc_return
+    li a0, 0
+.Lsh_storage_rpc_return:
+    ret
+.Lsh_log_event:
+    addi sp, sp, -16
+    REG_STORE ra, 0, sp
+    li a1, {storage_log}
+    li a3, 0
+    jal ra, .Lsh_storage_rpc
+    bnez a0, .Lsh_log_error
+    beqz a1, .Lsh_log_return
+.Lsh_log_error:
+    la a0, .Lsh_storage_log_error_text
+    jal ra, .Lsh_puts
+.Lsh_log_return:
+    REG_LOAD ra, 0, sp
+    addi sp, sp, 16
+    ret
 .Lsh_worker_request:
     li a0, 7
     mv a1, s4
@@ -2489,10 +2720,18 @@ fault_task:
 .Lsh_bench_prefix: .asciz "bench ipc "
 .Lsh_stress_cmd: .asciz "stress smp"
 .Lsh_stress_prefix: .asciz "stress smp "
+.Lsh_ls_cmd: .asciz "ls"
+.Lsh_dmesg_cmd: .asciz "dmesg"
+.Lsh_cat_cmd: .asciz "cat"
+.Lsh_cat_prefix: .asciz "cat "
+.Lsh_write_cmd: .asciz "write"
+.Lsh_write_prefix: .asciz "write "
+.Lsh_rm_cmd: .asciz "rm"
+.Lsh_rm_prefix: .asciz "rm "
 .Lsh_sleep_cmd: .asciz "sleep"
 .Lsh_sleep_prefix: .asciz "sleep "
 .Lsh_help_header: .asciz "COMANDO                       DESCRIPCIÓN\r\n"
-.Lsh_help_system: .asciz "\r\n[SISTEMA]\r\nhelp                          Muestra esta ayuda\r\nclear                         Limpia la pantalla\r\nps                            Lista tareas y hart\r\nticks                         Muestra ticks monotónicos\r\nuptime                        Muestra tiempo y carga media\r\nmon [segundos]                Monitoriza carga por hart/tarea\r\nsleep <ms>                    Espera sin bloquear otras tareas\r\nsysinfo                       Muestra la plataforma\r\n"
+.Lsh_help_system: .asciz "\r\n[SISTEMA]\r\nhelp                          Muestra esta ayuda\r\nclear                         Limpia la pantalla\r\nps                            Lista tareas y hart\r\nticks                         Muestra ticks monotónicos\r\nuptime                        Muestra tiempo y carga media\r\nmon [segundos]                Monitoriza carga por hart/tarea\r\nsleep <ms>                    Espera sin bloquear otras tareas\r\nsysinfo                       Muestra la plataforma\r\nls                            Lists RAM files\r\ncat <name>                    Reads a RAM file\r\nwrite <name> <text>           Writes a RAM file\r\nrm <name>                     Removes a RAM file\r\ndmesg                         Displays the event log\r\n"
 .Lsh_help_security: .asciz "\r\n[SEGURIDAD Y CAPACIDADES]\r\ncaps [task_id]                Inspecciona un CSpace\r\npmp [task_id]                 Inspecciona regiones PMP\r\ngrant <slot> <task> <rights>  Delega derechos atenuados\r\n"
 .Lsh_help_fault: .asciz "\r\n[PRUEBAS DE FALLO]\r\nfault [mem|cap|spin]          Demuestra aislamiento y preempción\r\nbench ipc [N]                 Measures IPC round trips\r\nstress smp [N]                Exercises IPC and scheduling\r\n"
 .Lsh_help_hardware: .asciz "\r\n[HARDWARE]\r\nled on|off|toggle             Controla el LED\r\nled status                    Consulta el LED\r\nled blink <ms>|blink off      Parpadeo periódico\r\ni2c scan                      Busca dispositivos I2C\r\nbootsel                       Reinicia al cargador USB\r\n"
@@ -2524,6 +2763,14 @@ fault_task:
 .Lsh_grant_invalid_cap_text: .asciz "grant failed: ERR_INVALID_CAP\r\n"
 .Lsh_grant_invalid_text: .asciz "grant failed: INVALID\r\n"
 .Lsh_overrun: .asciz "\r\nUART RX overrun\r\n"
+.Lsh_storage_ok_text: .asciz "OK\r\n"
+.Lsh_storage_usage_text: .asciz "usage: ls | cat <name> | write <name> <text> | rm <name> | dmesg\r\n"
+.Lsh_storage_not_found_text: .asciz "storage: file not found\r\n"
+.Lsh_storage_full_text: .asciz "storage: file table full\r\n"
+.Lsh_storage_invalid_text: .asciz "storage: invalid name, text, or length\r\n"
+.Lsh_storage_backend_text: .asciz "storage: backend error\r\n"
+.Lsh_storage_ipc_text: .asciz "storage: IPC error or timeout\r\n"
+.Lsh_storage_log_error_text: .asciz "storage: event log failed\r\n"
 .Lsh_ticks_text: .asciz "ticks 0x"
 .Lsh_uptime_label: .asciz "Uptime: "
 .Lsh_cpu_active_text: .asciz "CPU active: "
@@ -2608,8 +2855,8 @@ fault_task:
 .Lsh_perm_rw_text: .asciz "RW-"
 .Lsh_perm_none_text: .asciz "---"
 .Lsh_bootsel_unsupported_text: .asciz "BOOTSEL unsupported on this platform\r\n"
-.Lsh_completion_text: .asciz "Commands: help clear ps ticks uptime mon sleep fault sysinfo caps pmp bootsel grant led i2c scan bench ipc stress smp\r\n"
-.Lsh_help_completion_text: .asciz "Help: help clear ps ticks sleep sysinfo uptime mon caps pmp grant fault led i2c bench stress bootsel\r\n"
+.Lsh_completion_text: .asciz "Commands: help clear ps ticks uptime mon sleep fault sysinfo caps pmp bootsel grant led i2c scan bench ipc stress smp ls cat write rm dmesg\r\n"
+.Lsh_help_completion_text: .asciz "Help: help clear ps ticks sleep sysinfo uptime mon caps pmp grant fault led i2c bench stress ls cat write rm dmesg bootsel\r\n"
 .Lsh_completion_list:
     .asciz "help"
     .asciz "clear"
@@ -2628,6 +2875,11 @@ fault_task:
     .asciz "i2c scan"
     .asciz "bench ipc"
     .asciz "stress smp"
+    .asciz "ls"
+    .asciz "cat"
+    .asciz "write"
+    .asciz "rm"
+    .asciz "dmesg"
     .byte 0
 .Lsh_help_completion_list:
     .asciz "help"
@@ -2646,6 +2898,11 @@ fault_task:
     .asciz "i2c"
     .asciz "bench"
     .asciz "stress"
+    .asciz "ls"
+    .asciz "cat"
+    .asciz "write"
+    .asciz "rm"
+    .asciz "dmesg"
     .asciz "bootsel"
     .byte 0
     .option pop
@@ -2683,6 +2940,19 @@ fault_task:
     worker_stress = const crate::user_gpio::CMD_WORKER_STRESS,
     i2c_scan = const crate::user_i2c::I2C_OP_SCAN,
     i2c_timeout = const crate::user_i2c::I2C_TIMEOUT,
+    storage_begin = const crate::user_storage::BEGIN,
+    storage_append = const crate::user_storage::APPEND,
+    storage_execute = const crate::user_storage::EXECUTE,
+    storage_read = const crate::user_storage::READ,
+    storage_log = const crate::user_storage::LOG,
+    storage_list = const crate::user_storage::LIST,
+    storage_cat = const crate::user_storage::CAT,
+    storage_write = const crate::user_storage::WRITE,
+    storage_remove = const crate::user_storage::REMOVE,
+    storage_dmesg = const crate::user_storage::DMESG,
+    log_bench = const crate::user_storage::LOG_BENCH,
+    log_stress = const crate::user_storage::LOG_STRESS,
+    log_i2c = const crate::user_storage::LOG_I2C,
     gpio_set_high = const crate::user_gpio::CMD_GPIO_SET_HIGH,
     gpio_set_low = const crate::user_gpio::CMD_GPIO_SET_LOW,
     gpio_toggle = const crate::user_gpio::CMD_GPIO_TOGGLE,

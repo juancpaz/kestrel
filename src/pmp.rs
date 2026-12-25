@@ -248,9 +248,9 @@ pub fn init() {
     let end = addr_of!(_user_end) as usize;
     let kernel_start = addr_of!(_text_start) as usize;
     let kernel_end = addr_of!(_kernel_end) as usize;
-    assert!(start.is_multiple_of(16384));
-    assert_eq!(code_end, start + 16384);
-    assert_eq!(end, start + 28 * 1024);
+    assert!(start.is_multiple_of(32768));
+    assert_eq!(code_end, start + 32768);
+    assert_eq!(end, code_end + TASK_MEMORY_SIZE);
     let (code_start_addr, code_end_addr) =
         encode_tor(start, code_end).expect("invalid user code TOR range");
     let (task_start_addr, task_end_addr) =

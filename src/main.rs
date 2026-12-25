@@ -153,6 +153,8 @@ mod user_ipc_tests;
 #[cfg(all(not(test), not(kani)))]
 mod user_shell;
 #[cfg(not(kani))]
+mod user_storage;
+#[cfg(not(kani))]
 mod user_uart;
 
 #[cfg(not(kani))]
@@ -269,6 +271,10 @@ fn run_demo() -> ! {
         CapObject::TaskEndpoint(4),
         CapRights::SEND.union(CapRights::RECV),
     );
+    shell_caps.slots[8] = Capability::new(
+        CapObject::TaskEndpoint(6),
+        CapRights::SEND.union(CapRights::RECV),
+    );
     let mut fault_caps = CSpace::EMPTY;
     fault_caps.slots[1] = Capability::new(CapObject::TaskEndpoint(1), CapRights::RECV);
     let mut worker_caps = CSpace::EMPTY;
@@ -282,6 +288,11 @@ fn run_demo() -> ! {
     );
     let mut i2c_caps = CSpace::EMPTY;
     i2c_caps.slots[1] = Capability::new(
+        CapObject::TaskEndpoint(1),
+        CapRights::SEND.union(CapRights::RECV),
+    );
+    let mut storage_caps = CSpace::EMPTY;
+    storage_caps.slots[1] = Capability::new(
         CapObject::TaskEndpoint(1),
         CapRights::SEND.union(CapRights::RECV),
     );
@@ -349,6 +360,14 @@ fn run_demo() -> ! {
             owned_irq: None,
             cpu_budget_ticks: None,
             cspace: i2c_caps,
+        },
+        task::TaskSpec {
+            entry: user_storage::storage_server_task as *const () as usize,
+            priority: 1,
+            mmio: None,
+            owned_irq: None,
+            cpu_budget_ticks: None,
+            cspace: storage_caps,
         },
     ])
 }
@@ -423,11 +442,14 @@ mod tests {
         assert!(boundaries
             .iter()
             .all(|address| address.is_multiple_of(4096)));
-        assert!(boundaries[9].is_multiple_of(16384));
+        assert!(boundaries[9].is_multiple_of(32768));
         assert!(boundaries.windows(2).all(|pair| pair[0] <= pair[1]));
         assert_eq!(addr_of!(_user_data_start) as usize, boundaries[10]);
-        assert_eq!(boundaries[10] - boundaries[9], 16384);
-        assert_eq!(boundaries[11] - boundaries[9], 28 * 1024);
+        assert_eq!(boundaries[10] - boundaries[9], 32768);
+        assert_eq!(
+            boundaries[11] - boundaries[10],
+            crate::pmp::TASK_MEMORY_SIZE
+        );
     }
 
     #[test_case]
@@ -486,6 +508,20 @@ mod tests {
                 detail: crate::task::MmioRegion::UART.start
             }
         );
+    }
+
+    #[test_case]
+    fn user_cannot_read_storage_task_memory() {
+        let result = crate::user::run(crate::user::user_read_storage as *const () as usize);
+        assert_eq!(result.cause, 5);
+        assert_eq!(result.detail, crate::pmp::task_range(6).0);
+        let report = crate::scheduler::run(&[
+            ipc_spec(crate::user::user_demo, 1),
+            ipc_spec(crate::user::user_read_storage, 2),
+        ]);
+        let result = report.tasks[1].unwrap().result.unwrap();
+        assert_eq!(result.cause, 5);
+        assert_eq!(result.detail, crate::pmp::task_range(6).0);
     }
 
     #[test_case]
@@ -606,6 +642,51 @@ mod tests {
         assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
         assert_success(report.tasks[0]);
         assert_success(report.tasks[1]);
+    }
+
+    #[test_case]
+    fn storage_rejects_unauthorized_sender() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+
+        let mut sender = ipc_spec(crate::user_storage::storage_unauthorized_test_client, 9);
+        sender.cspace = CSpace::EMPTY;
+        sender.cspace.slots[0] = Capability::new(CapObject::TaskEndpoint(6), CapRights::SEND);
+        let mut shell = ipc_spec(crate::user::user_sleep_high, 1);
+        shell.cspace = CSpace::EMPTY;
+        let mut storage = ipc_spec(crate::user_storage::storage_server_task, 2);
+        storage.cspace = CSpace::EMPTY;
+        storage.cspace.slots[1] = Capability::new(
+            CapObject::TaskEndpoint(1),
+            CapRights::SEND.union(CapRights::RECV),
+        );
+        let spare = ipc_spec(crate::user::user_demo, 1);
+        let report = crate::scheduler::run(&[sender, shell, spare, spare, spare, spare, storage]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[0]);
+        assert_success(report.tasks[6]);
+    }
+
+    #[test_case]
+    fn storage_wraps_log_through_user_ipc() {
+        use crate::cap::{CSpace, CapObject, CapRights, Capability};
+
+        let spare = ipc_spec(crate::user::user_demo, 1);
+        let mut client = ipc_spec(crate::user_storage::storage_ring_test_client, 1);
+        client.cspace = CSpace::EMPTY;
+        client.cspace.slots[6] = Capability::new(
+            CapObject::TaskEndpoint(6),
+            CapRights::SEND.union(CapRights::RECV),
+        );
+        let mut storage = ipc_spec(crate::user_storage::storage_server_task, 2);
+        storage.cspace = CSpace::EMPTY;
+        storage.cspace.slots[1] = Capability::new(
+            CapObject::TaskEndpoint(1),
+            CapRights::SEND.union(CapRights::RECV),
+        );
+        let report = crate::scheduler::run(&[spare, client, spare, spare, spare, spare, storage]);
+        assert_eq!(report.status, crate::scheduler::RunStatus::Completed);
+        assert_success(report.tasks[1]);
+        assert_success(report.tasks[6]);
     }
 
     #[test_case]
@@ -898,7 +979,7 @@ mod tests {
     }
 
     #[test_case]
-    fn scheduler_supports_six_tasks() {
+    fn scheduler_supports_max_tasks() {
         let spec = crate::task::TaskSpec {
             entry: crate::user::user_check_registers as *const () as usize,
             priority: 1,

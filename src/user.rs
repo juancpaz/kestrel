@@ -188,6 +188,15 @@ user_read_kernel:
     ecall
     unimp
 
+    .global user_read_storage
+user_read_storage:
+    la t0, _user_storage_bss
+    lbu t1, 0(t0)
+    li a0, 1
+    li a7, {sys_exit}
+    ecall
+    unimp
+
     .global user_read_uart
 user_read_uart:
     li t0, {uart_base}
@@ -651,12 +660,15 @@ user_send_timeout:
     ecall
     li t0, -7
     bne a0, t0, .Linfo_failure
+    li t0, {timeout_overflow_case}
+    beqz t0, .Lsend_timeout_no_overflow
     li a0, 0
     li a5, -1
     li a7, {sys_send_timeout}
     ecall
     li t0, -1
     bne a0, t0, .Linfo_failure
+.Lsend_timeout_no_overflow:
     li a0, 10
     li a7, {sys_sleep_ms}
     ecall
@@ -697,6 +709,7 @@ user_send_timeout_receiver:
     sys_bootsel = const SYS_BOOTSEL,
     sys_recv_timeout = const SYS_RECV_TIMEOUT,
     sys_send_timeout = const SYS_SEND_TIMEOUT,
+    timeout_overflow_case = const (usize::BITS == 64) as usize,
     max_tasks = const crate::task::MAX_TASKS,
     uart_base = const crate::task::MmioRegion::UART.start,
     task_stack_offset = const crate::pmp::TASK_MEMORY_SIZE - 16,
@@ -777,6 +790,8 @@ extern "C" {
     pub fn user_diagnostics_target_validation();
     #[cfg(test)]
     pub fn user_receive_timeout();
+    #[cfg(test)]
+    pub fn user_read_storage();
     #[cfg(test)]
     pub fn user_send_timeout();
     #[cfg(test)]

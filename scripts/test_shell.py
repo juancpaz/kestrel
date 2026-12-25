@@ -106,7 +106,8 @@ def main():
                 or b"led blink <ms>|blink off" not in output
                 or b"uptime" not in output or b"mon [segundos]" not in output
                 or b"i2c scan" not in output or b"bench ipc [N]" not in output
-                or b"stress smp [N]" not in output):
+                or b"stress smp [N]" not in output or b"dmesg" not in output
+                or b"write <name> <text>" not in output):
             raise RuntimeError("help output is incomplete")
         command_names = (
             b"help", b"clear", b"ps", b"ticks", b"uptime", b"mon [segundos]",
@@ -115,6 +116,7 @@ def main():
             b"fault [mem|cap|spin]", b"led on|off|toggle", b"led status",
             b"led blink <ms>|blink off", b"i2c scan", b"bootsel",
             b"bench ipc [N]", b"stress smp [N]",
+            b"ls", b"cat <name>", b"write <name> <text>", b"rm <name>", b"dmesg",
         )
         help_rows = [
             line for line in output.splitlines()
@@ -144,6 +146,45 @@ def main():
                 or b"Uso: grant <slot> <target_task_id> <rights>" not in output):
             raise RuntimeError("Tab did not complete a help subcommand")
         restart_qemu()
+        if b"boot\r\n" not in command_output(b"dmesg\n"):
+            raise RuntimeError("dmesg did not record boot")
+        if b"file not found" not in command_output(b"cat missing\n"):
+            raise RuntimeError("cat did not report a missing file")
+        if b"OK\r\n" not in command_output(b"write note hello there\n"):
+            raise RuntimeError("write did not create a file")
+        if b"note 11\r\n" not in command_output(b"ls\n"):
+            raise RuntimeError("ls did not report the file size")
+        if b"hello there\r\n" not in command_output(b"cat note\n"):
+            raise RuntimeError("cat did not return the file content")
+        if b"OK\r\n" not in command_output(b"write note revised\n"):
+            raise RuntimeError("write did not replace the file")
+        if b"revised\r\n" not in command_output(b"cat note\n"):
+            raise RuntimeError("cat did not return the overwritten content")
+        for bad in (b"write bad/name x\n", b"write note \n", b"cat invalid/name\n",
+                    b"write abcdefghijklmnop x\n"):
+            if b"invalid" not in command_output(bad):
+                raise RuntimeError("storage accepted an invalid name or value")
+        if b"revised\r\n" not in command_output(b"cat note\n"):
+            raise RuntimeError("invalid write changed an existing file")
+        if b"write note\r\n" not in command_output(b"dmesg\n"):
+            raise RuntimeError("dmesg did not record file writes")
+        if b"OK\r\n" not in command_output(b"rm note\n"):
+            raise RuntimeError("rm did not remove the file")
+        if b"file not found" not in command_output(b"cat note\n"):
+            raise RuntimeError("removed file remained readable")
+        restart_qemu()
+        for i in range(8):
+            if b"OK\r\n" not in command_output(f"write f{i} value\n".encode()):
+                raise RuntimeError("storage failed before eight files")
+        if b"file table full" not in command_output(b"write extra value\n"):
+            raise RuntimeError("storage failed to reject a full file table")
+        if b"OK\r\n" not in command_output(b"write f0 replaced\n"):
+            raise RuntimeError("storage could not overwrite a full table")
+        if b"OK\r\n" not in command_output(b"rm f1\n"):
+            raise RuntimeError("storage could not remove a file from a full table")
+        if b"OK\r\n" not in command_output(b"write extra value\n"):
+            raise RuntimeError("storage did not reuse a removed file slot")
+        restart_qemu()
         for invalid in (b"bench ipc 0\n", b"bench ipc 5001\n",
                         b"stress smp -1\n", b"stress smp 3 extra\n"):
             if b"usage:" not in command_output(invalid):
@@ -168,6 +209,9 @@ def main():
                 or b"observed hart mask: 3" not in output
                 or b"status: OK" not in output):
             raise RuntimeError(f"SMP stress failed: {output!r}")
+        output = command_output(b"dmesg\n")
+        if b"bench ipc\r\n" not in output or b"stress smp\r\n" not in output:
+            raise RuntimeError("benchmark and stress events were not logged")
         output = command_output(b"bench ipc 5\n")
         if b"shell iterations: 5" not in output or b"status: OK" not in output:
             raise RuntimeError("benchmark did not recover after stress")
@@ -246,6 +290,8 @@ def main():
         if (b"I2C scan" not in output or b"0x3C" not in output or b"0x68" not in output
                 or b"No I2C devices found" in output):
             raise RuntimeError("i2c scan did not return the deterministic QEMU devices")
+        if b"i2c scan\r\n" not in command_output(b"dmesg\n"):
+            raise RuntimeError("i2c scan was not logged")
         output = command_output(b"caps 3\n")
         if b"Endpoint" not in output or b"TASK 3" not in output or not re.search(
                 rb"0000000000000001", output):
